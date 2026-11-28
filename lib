@@ -207,6 +207,8 @@ local WeightOrder = { "Regular", "Medium", "SemiBold", "Bold" }
 local Current = table.clone(Themes["Sakura Drift"])
 local Casing = "Normal"
 local FontFamily = INTER
+local NoAssets = false
+local BUILTIN_FONT = "rbxasset://fonts/families/BuilderSans.json"
 local BodyWeight = Enum.FontWeight.SemiBold
 local NotifyPlacements = { "Top Left", "Top Right", "Bottom Left", "Bottom Right" }
 local NotifyTypes = {
@@ -851,7 +853,16 @@ local function setLucide(source)
 end
 
 local function setLucideOffline(value)
-	LucideOffline = value == true
+	LucideOffline = value == true or NoAssets
+	table.clear(LucideCache)
+end
+
+local function setNoAssets(value)
+	NoAssets = value == true
+	if NoAssets then
+		LucideOffline = true
+		if FontFamily == INTER then FontFamily = BUILTIN_FONT end
+	end
 	table.clear(LucideCache)
 end
 
@@ -900,7 +911,10 @@ end
 end
 
 local function imageFor(name)
-	if string.find(name, "rbxasset", 1, true) then return { Image = name } end
+	if string.find(name, "rbxasset", 1, true) then
+		if NoAssets and string.find(name, "rbxassetid", 1, true) then return nil end
+		return { Image = name }
+	end
 	local forced = string.match(name, "^lucide:(.+)$")
 	if not forced and Icons[name] then return nil end
 	return lucideImage(forced or name)
@@ -2873,6 +2887,7 @@ end
 
 function Window:SetFont(name)
 	FontFamily = Fonts[name] or name
+	if NoAssets and FontFamily == INTER then FontFamily = BUILTIN_FONT end
 	applyTextSettings()
 end
 
@@ -3924,7 +3939,11 @@ function Window:BuildSettings(tab)
 		self.ShowHotkeys = value
 		if self.Revealed then self.Hotkeys.Visible = value end
 	end })
-	menu:Dropdown({ Name = "Font", Options = FontOrder, Default = "Inter", Callback = function(value) self:SetFont(value) end })
+	local fontOptions = {}
+	for _, name in FontOrder do
+		if not (NoAssets and name == "Inter") then table.insert(fontOptions, name) end
+	end
+	menu:Dropdown({ Name = "Font", Options = fontOptions, Default = NoAssets and "Builder Sans" or "Inter", Callback = function(value) self:SetFont(value) end })
 	menu:Dropdown({ Name = "Text Weight", Options = WeightOrder, Default = BodyWeight.Name, Callback = function(value) self:SetTextWeight(value) end })
 	menu:Dropdown({ Name = "Notifications", Options = NotifyPlacements, Default = self.NotifyPlacement, Callback = function(value) self:SetNotifyPlacement(value, self.Restoring) end })
 
@@ -4606,6 +4625,7 @@ local Blossom = { Themes = Themes, ThemeOrder = ThemeOrder, Metrics = Metrics, F
 local LastWindow
 Blossom.SetLucide = setLucide
 Blossom.SetLucideOffline = setLucideOffline
+Blossom.SetNoAssets = setNoAssets
 function Blossom.new(options)
 	options = options or {}
 	local globalEnv = typeof(getgenv) == "function" and getgenv() or nil
@@ -4613,7 +4633,9 @@ function Blossom.new(options)
 	if previous then pcall(previous.Destroy, previous) end
 	local themeName = Themes[options.Theme] and options.Theme or "Sakura Drift"
 	for key, value in Themes[themeName] do Current[key] = value end
+	if options.NoAssets ~= nil then setNoAssets(options.NoAssets) end
 	if options.Font then FontFamily = Fonts[options.Font] or options.Font end
+	if NoAssets and FontFamily == INTER then FontFamily = BUILTIN_FONT end
 	if options.NoLucideFetch ~= nil then setLucideOffline(options.NoLucideFetch) end
 	if options.Lucide ~= nil then setLucide(options.Lucide) end
 	local minSize = options.MinSize or Vec2(Metrics.MinWindowW, Metrics.MinWindowH)
