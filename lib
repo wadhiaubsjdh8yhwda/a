@@ -3857,53 +3857,16 @@ local function writeAutoload(folder, name)
 end
 
 local function getQueue()
-	if typeof(queue_on_teleport) == "function" then return queue_on_teleport end
-	if typeof(syn) == "table" and typeof(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
-	if typeof(fluxus) == "table" and typeof(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
-	return nil
-end
-
-local function bootCode()
-	return ('local g = getgenv and getgenv() or _G\nif g.__MystrixBoot and tick() - g.__MystrixBoot < 30 then return end\nif not game:IsLoaded() then game.Loaded:Wait() end\nif game.GameId ~= %d then return end\ng.__MystrixBoot = tick()\nloadstring(game:HttpGet("%s"))()'):format(game.GameId, LOADER_URL)
+	return (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
 end
 
 function Window:QueueLoader()
 	if self.LoaderQueued then return true end
 	local queue = getQueue()
-	if not queue then return false end
-	local ok = pcall(queue, bootCode())
+	if type(queue) ~= "function" then return false end
+	local ok = pcall(queue, ('loadstring(game:HttpGet("%s"))()'):format(LOADER_URL))
 	if ok then self.LoaderQueued = true end
 	return ok
-end
-
-local AUTOEXEC_DIRS = { "../AutoExecute", "AutoExecute", "../Autoexecute", "Autoexecute", "../autoexecute", "autoexecute" }
-
-function Window:_autoexecScript()
-	return ([=[if not game:IsLoaded() then game.Loaded:Wait() end
-local ok, data = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile("%s")) end)
-if not ok or type(data) ~= "table" or not data[tostring(game.GameId)] then return end
-local g = getgenv and getgenv() or _G
-if g.__MystrixBoot and tick() - g.__MystrixBoot < 30 then return end
-g.__MystrixBoot = tick()
-loadstring(game:HttpGet("%s"))()]=]):format(self.ConfigFolder .. "/autoexec.json", LOADER_URL)
-end
-
-function Window:SyncAutoExecute()
-	if typeof(writefile) ~= "function" or typeof(readfile) ~= "function" then return false, false end
-	local path, games = self.ConfigFolder .. "/autoexec.json", {}
-	pcall(function()
-		if typeof(isfile) == "function" and isfile(path) then games = HttpService:JSONDecode(readfile(path)) end
-	end)
-	games[tostring(game.GameId)] = self.AutoExecute or nil
-	ensureFolder(self.ConfigFolder)
-	if not pcall(writefile, path, HttpService:JSONEncode(games)) then return false, false end
-	local script = self:_autoexecScript()
-	for _, dir in AUTOEXEC_DIRS do
-		local found = false
-		pcall(function() found = isfolder(dir) end)
-		if found and pcall(writefile, dir .. "/mystrix.lua", script) then return true, true end
-	end
-	return true, false
 end
 
 function Window:BuildSettings(tab)
@@ -3990,30 +3953,10 @@ function Window:BuildSettings(tab)
 		self.ShowHotkeys = value
 		if self.Revealed then self.Hotkeys.Visible = value end
 	end })
-	local function warnAutoexec(installed)
-		if not installed then
-			self:Notify("Can't reach your Autoexecute folder, so Auto Execute won't run on a fresh join.", "Warning")
-		end
-	end
-	menu:Toggle({ Name = "Auto Execute", Default = true,Callback = function(value)
+	menu:Toggle({ Name = "Auto Execute", Default = true, Callback = function(value)
 		self.AutoExecute = value
-		local _, installed = self:SyncAutoExecute()
-		if value then
-			self:QueueLoader()
-			warnAutoexec(installed)
-		end
+		if value then self:QueueLoader() end
 	end })
-	task.defer(function()
-		if self.AutoExecute then
-			local _, installed = self:SyncAutoExecute()
-			warnAutoexec(installed)
-		end
-	end)
-	task.defer(function()
-		if self.AutoExecute and not self:SyncAutoExecute() then
-			self:Notify("Executor has no autoexec folder access, only teleports will reload the script.", "Warning")
-		end
-	end)
 	local fontOptions = {}
 	for _, name in FontOrder do
 		if not (NoAssets and name == "Inter") then table.insert(fontOptions, name) end
@@ -4820,9 +4763,7 @@ function Blossom.new(options)
 		win:_placeOverlays()
 	end))
 	table.insert(win.Connections, UserInputService.InputChanged:Connect(trackTouch))
-	table.insert(win.Connections, Players.LocalPlayer.OnTeleport:Connect(function(state)
-		if win.AutoExecute and state == Enum.TeleportState.Started then win:QueueLoader() end
-	end))
+	win:QueueLoader()
 	win:_makeDraggable(root, holder, function(point) return not win:_overControl(point) end)
 
 	table.insert(win.Connections, UserInputService.InputBegan:Connect(function(input, processed)
