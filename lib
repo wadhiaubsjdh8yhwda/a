@@ -3759,6 +3759,7 @@ end
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 local CODE_PREFIX = "MYSTRIX:"
 local DISCORD_INVITE = "https://discord.gg/46JkThWjPB"
+local LOADER_URL = "https://raw.githubusercontent.com/ummarxfarooq/mystrix-hub/refs/heads/main/loader"
 
 local function b64encode(data)
 	local out = {}
@@ -3855,6 +3856,23 @@ local function writeAutoload(folder, name)
 	end
 end
 
+local function getQueue()
+	if typeof(queue_on_teleport) == "function" then return queue_on_teleport end
+	if typeof(syn) == "table" and typeof(syn.queue_on_teleport) == "function" then return syn.queue_on_teleport end
+	if typeof(fluxus) == "table" and typeof(fluxus.queue_on_teleport) == "function" then return fluxus.queue_on_teleport end
+	return nil
+end
+
+function Window:QueueLoader()
+	if self.LoaderQueued then return true end
+	local queue = getQueue()
+	if not queue then return false end
+	local code = ('if not game:IsLoaded() then game.Loaded:Wait() end if game.PlaceId == %d then loadstring(game:HttpGet("%s"))() end'):format(game.PlaceId, LOADER_URL)
+	local ok = pcall(queue, code)
+	if ok then self.LoaderQueued = true end
+	return ok
+end
+
 function Window:BuildSettings(tab)
 	local selected
 	local saved = readAutoload(self.ConfigFolder)
@@ -3938,6 +3956,9 @@ function Window:BuildSettings(tab)
 	menu:Toggle({ Name = "Hotkey List", Default = true, Callback = function(value)
 		self.ShowHotkeys = value
 		if self.Revealed then self.Hotkeys.Visible = value end
+	end })
+	menu:Toggle({ Name = "Auto Execute", Default = true, Description = "Re-runs the script when you teleport into this same game.", Callback = function(value)
+		self.AutoExecute = value
 	end })
 	local fontOptions = {}
 	for _, name in FontOrder do
@@ -4102,6 +4123,9 @@ function Window:BuildHome(tab, options)
 			return
 		end
 		busy = true
+		if not self:QueueLoader() then
+			self:Notify("Executor can't queue the script, it won't reload after teleport.", "Warning")
+		end
 		self:Notify(message, "Info")
 		task.spawn(function()
 			local ok, result, reason = pcall(action)
@@ -4648,7 +4672,7 @@ function Blossom.new(options)
 		Title = options.Title or "Blossom",	ConfigFolder = cleanFolder(options.ConfigFolder), Tabs = {}, Sections = {}, Columns = {}, Index = {}, Binds = {}, Colors = {}, Flags = {},
 		ThemeRows = {}, HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, PendingThemeKeys = {}, FlagOwners = {},Described = {},
 		ThemeClock = 0, SidebarY = Metrics.FirstCategory, SidebarItems = {}, IndicatorOn = false,
-		Visible = true, ThemeName = themeName, MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
+		Visible = true, ThemeName = themeName, MenuKey = options.MenuKey or Enum.KeyCode.RightShift, AutoExecute = true,
 		LastPopupTime = 0, DropdownClosedAt = 0,
 	}, Window)
 	ensureLoop()
@@ -4742,6 +4766,9 @@ function Blossom.new(options)
 		win:_placeOverlays()
 	end))
 	table.insert(win.Connections, UserInputService.InputChanged:Connect(trackTouch))
+	table.insert(win.Connections, Players.LocalPlayer.OnTeleport:Connect(function(state)
+	if win.AutoExecute and state == Enum.TeleportState.Started then win:QueueLoader() end
+	end))
 	win:_makeDraggable(root, holder, function(point) return not win:_overControl(point) end)
 
 	table.insert(win.Connections, UserInputService.InputBegan:Connect(function(input, processed)
