@@ -3876,7 +3876,7 @@ function Window:QueueLoader()
 	return ok
 end
 
-local AUTOEXEC_DIRS = { "Autoexecute", "../Autoexecute", "autoexecute", "../autoexecute" }
+local AUTOEXEC_DIRS = { "../AutoExecute", "AutoExecute", "../Autoexecute", "Autoexecute", "../autoexecute", "autoexecute" }
 
 function Window:_autoexecScript()
 	return ([=[if not game:IsLoaded() then game.Loaded:Wait() end
