@@ -3856,17 +3856,9 @@ local function writeAutoload(folder, name)
 	end
 end
 
-local function getQueue()
-	return (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
-end
-
-function Window:QueueLoader()
-	if self.LoaderQueued then return true end
-	local queue = getQueue()
-	if type(queue) ~= "function" then return false end
-	local ok = pcall(queue, ('loadstring(game:HttpGet("%s"))()'):format(LOADER_URL))
-	if ok then self.LoaderQueued = true end
-	return ok
+local queueTeleport = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
+if type(queueTeleport) == "function" then
+	pcall(queueTeleport, ('loadstring(game:HttpGet("%s"))()'):format(LOADER_URL))
 end
 
 function Window:BuildSettings(tab)
@@ -3952,10 +3944,6 @@ function Window:BuildSettings(tab)
 	menu:Toggle({ Name = "Hotkey List", Default = true, Callback = function(value)
 		self.ShowHotkeys = value
 		if self.Revealed then self.Hotkeys.Visible = value end
-	end })
-	menu:Toggle({ Name = "Auto Execute", Default = true, Callback = function(value)
-		self.AutoExecute = value
-		if value then self:QueueLoader() end
 	end })
 	local fontOptions = {}
 	for _, name in FontOrder do
@@ -4120,9 +4108,6 @@ function Window:BuildHome(tab, options)
 			return
 		end
 		busy = true
-		if not self:QueueLoader() then
-			self:Notify("Executor can't queue the script, it won't reload after teleport.", "Warning")
-		end
 		self:Notify(message, "Info")
 		task.spawn(function()
 			local ok, result, reason = pcall(action)
@@ -4669,7 +4654,7 @@ function Blossom.new(options)
 		Title = options.Title or "Blossom",	ConfigFolder = cleanFolder(options.ConfigFolder), Tabs = {}, Sections = {}, Columns = {}, Index = {}, Binds = {}, Colors = {}, Flags = {},
 		ThemeRows = {}, HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, PendingThemeKeys = {}, FlagOwners = {},Described = {},
 		ThemeClock = 0, SidebarY = Metrics.FirstCategory, SidebarItems = {}, IndicatorOn = false,
-		Visible = true, ThemeName = themeName, MenuKey = options.MenuKey or Enum.KeyCode.RightShift, AutoExecute = true,
+		Visible = true, ThemeName = themeName, MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
 		LastPopupTime = 0, DropdownClosedAt = 0,
 	}, Window)
 	ensureLoop()
@@ -4763,7 +4748,6 @@ function Blossom.new(options)
 		win:_placeOverlays()
 	end))
 	table.insert(win.Connections, UserInputService.InputChanged:Connect(trackTouch))
-	win:QueueLoader()
 	win:_makeDraggable(root, holder, function(point) return not win:_overControl(point) end)
 
 	table.insert(win.Connections, UserInputService.InputBegan:Connect(function(input, processed)
