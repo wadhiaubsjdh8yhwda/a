@@ -4169,15 +4169,15 @@ function Window:BuildHome(tab, options)
 	gameSection:GameCard({ PlaceId = game.PlaceId, GameId = game.GameId })
 	gameSection:Divider()
 	gameSection:Button({
-		Name = "Server Hop", Description = "Teleports you to a random public server that has open slots.",
+		Name = "Server Hop",
 		Callback = function() go(hop, "Searching for a server...") end,
 	})
 	gameSection:Button({
-		Name = "Rejoin", Description = "Rejoins the current server, or a fresh one if you are alone.",
+		Name = "Rejoin",
 		Callback = function() go(rejoin, "Rejoining...") end,
 	})
 	gameSection:Button({
-		Name = "Copy Job ID", Description = "Copies this server's Job ID to your clipboard.",
+		Name = "Copy Job ID",
 		Callback = function()
 			if copyToClipboard(game.JobId) then
 				self:Notify("Job ID copied to clipboard.")
@@ -4189,7 +4189,6 @@ function Window:BuildHome(tab, options)
 	gameSection:Divider()
 	gameSection:InputButton({
 		Name = "Join Job ID", Placeholder = "Paste Job ID", ButtonText = "Join", NoSave = true,
-		Description = "Joins the server matching the Job ID typed in the box.",
 		Callback = function(text)
 			local id = string.gsub(text, "%s", "")
 			if id == "" then
