@@ -3863,14 +3863,40 @@ local function getQueue()
 	return nil
 end
 
+local function bootCode()
+	return ('local g = getgenv and getgenv() or _G\nif g.__MystrixBoot and tick() - g.__MystrixBoot < 30 then return end\nif not game:IsLoaded() then game.Loaded:Wait() end\nif game.GameId ~= %d then return end\ng.__MystrixBoot = tick()\nloadstring(game:HttpGet("%s"))()'):format(game.GameId, LOADER_URL)
+end
+
 function Window:QueueLoader()
 	if self.LoaderQueued then return true end
 	local queue = getQueue()
 	if not queue then return false end
-	local code = ('if not game:IsLoaded() then game.Loaded:Wait() end if game.PlaceId == %d then loadstring(game:HttpGet("%s"))() end'):format(game.PlaceId, LOADER_URL)
-	local ok = pcall(queue, code)
+	local ok = pcall(queue, bootCode())
 	if ok then self.LoaderQueued = true end
 	return ok
+end
+
+local AUTOEXEC_DIRS = { "autoexec", "../autoexec" }
+
+function Window:SyncAutoExecute()
+	local name = ("mystrix_%d.lua"):format(game.GameId)
+	local wrote = false
+	for _, dir in AUTOEXEC_DIRS do
+		local path = dir .. "/" .. name
+		if self.AutoExecute then
+			if typeof(writefile) == "function" then
+				if typeof(isfolder) == "function" and typeof(makefolder) == "function" and not isfolder(dir) then
+					pcall(makefolder, dir)
+				end
+				if pcall(writefile, path, bootCode()) then wrote = true end
+			end
+		elseif typeof(isfile) == "function" and typeof(delfile) == "function" then
+			pcall(function()
+				if isfile(path) then delfile(path) end
+			end)
+		end
+	end
+	return wrote
 end
 
 function Window:BuildSettings(tab)
@@ -3957,9 +3983,16 @@ function Window:BuildSettings(tab)
 		self.ShowHotkeys = value
 		if self.Revealed then self.Hotkeys.Visible = value end
 	end })
-	menu:Toggle({ Name = "Auto Execute", Default = true, Description = "Re-runs the script when you teleport into this same game.", Callback = function(value)
+	menu:Toggle({ Name = "Auto Execute", Default = true, Callback = function(value)
 		self.AutoExecute = value
+		self:SyncAutoExecute()
+		if value then self:QueueLoader() end
 	end })
+	task.defer(function()
+		if self.AutoExecute and not self:SyncAutoExecute() then
+			self:Notify("Executor has no autoexec folder access, only teleports will reload the script.", "Warning")
+		end
+	end)
 	local fontOptions = {}
 	for _, name in FontOrder do
 		if not (NoAssets and name == "Inter") then table.insert(fontOptions, name) end
@@ -4767,7 +4800,7 @@ function Blossom.new(options)
 	end))
 	table.insert(win.Connections, UserInputService.InputChanged:Connect(trackTouch))
 	table.insert(win.Connections, Players.LocalPlayer.OnTeleport:Connect(function(state)
-	if win.AutoExecute and state == Enum.TeleportState.Started then win:QueueLoader() end
+		if win.AutoExecute and state == Enum.TeleportState.Started then win:QueueLoader() end
 	end))
 	win:_makeDraggable(root, holder, function(point) return not win:_overControl(point) end)
 
