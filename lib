@@ -3876,27 +3876,34 @@ function Window:QueueLoader()
 	return ok
 end
 
-local AUTOEXEC_DIRS = { "autoexec", "../autoexec" }
+local AUTOEXEC_DIRS = { "Autoexecute", "../Autoexecute", "autoexecute", "../autoexecute" }
+
+function Window:_autoexecScript()
+	return ([=[if not game:IsLoaded() then game.Loaded:Wait() end
+local ok, data = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile("%s")) end)
+if not ok or type(data) ~= "table" or not data[tostring(game.GameId)] then return end
+local g = getgenv and getgenv() or _G
+if g.__MystrixBoot and tick() - g.__MystrixBoot < 30 then return end
+g.__MystrixBoot = tick()
+loadstring(game:HttpGet("%s"))()]=]):format(self.ConfigFolder .. "/autoexec.json", LOADER_URL)
+end
 
 function Window:SyncAutoExecute()
-	local name = ("mystrix_%d.lua"):format(game.GameId)
-	local wrote = false
+	if typeof(writefile) ~= "function" or typeof(readfile) ~= "function" then return false, false end
+	local path, games = self.ConfigFolder .. "/autoexec.json", {}
+	pcall(function()
+		if typeof(isfile) == "function" and isfile(path) then games = HttpService:JSONDecode(readfile(path)) end
+	end)
+	games[tostring(game.GameId)] = self.AutoExecute or nil
+	ensureFolder(self.ConfigFolder)
+	if not pcall(writefile, path, HttpService:JSONEncode(games)) then return false, false end
+	local script = self:_autoexecScript()
 	for _, dir in AUTOEXEC_DIRS do
-		local path = dir .. "/" .. name
-		if self.AutoExecute then
-			if typeof(writefile) == "function" then
-				if typeof(isfolder) == "function" and typeof(makefolder) == "function" and not isfolder(dir) then
-					pcall(makefolder, dir)
-				end
-				if pcall(writefile, path, bootCode()) then wrote = true end
-			end
-		elseif typeof(isfile) == "function" and typeof(delfile) == "function" then
-			pcall(function()
-				if isfile(path) then delfile(path) end
-			end)
-		end
+		local found = false
+		pcall(function() found = isfolder(dir) end)
+		if found and pcall(writefile, dir .. "/mystrix.lua", script) then return true, true end
 	end
-	return wrote
+	return true, false
 end
 
 function Window:BuildSettings(tab)
@@ -3983,11 +3990,25 @@ function Window:BuildSettings(tab)
 		self.ShowHotkeys = value
 		if self.Revealed then self.Hotkeys.Visible = value end
 	end })
-	menu:Toggle({ Name = "Auto Execute", Default = true, Callback = function(value)
+	local function warnAutoexec(installed)
+		if not installed then
+			self:Notify("Can't reach your Autoexecute folder, so Auto Execute won't run on a fresh join.", "Warning")
+		end
+	end
+	menu:Toggle({ Name = "Auto Execute", Default = true,Callback = function(value)
 		self.AutoExecute = value
-		self:SyncAutoExecute()
-		if value then self:QueueLoader() end
+		local _, installed = self:SyncAutoExecute()
+		if value then
+			self:QueueLoader()
+			warnAutoexec(installed)
+		end
 	end })
+	task.defer(function()
+		if self.AutoExecute then
+			local _, installed = self:SyncAutoExecute()
+			warnAutoexec(installed)
+		end
+	end)
 	task.defer(function()
 		if self.AutoExecute and not self:SyncAutoExecute() then
 			self:Notify("Executor has no autoexec folder access, only teleports will reload the script.", "Warning")
