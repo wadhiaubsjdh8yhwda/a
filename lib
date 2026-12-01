@@ -21,7 +21,7 @@ local Metrics = {
 	DividerH = 9, SliderH = 33, DropdownH = 47, InputH = 26, ButtonH = 28, ListRowH = 24,
 	ToggleW = 28, ToggleH = 16, ToggleKnob = 10, Knob = 11, PickerKnob = 8, TrackH = 9, TrackY = 24, TrackInset = 5,
 	ChipH = 16, ValueChipH = 17, Swatch = 14, ChipGap = 2,
-    SidebarShut = 48, SidebarMin = 120, SidebarMax = 200,
+    SidebarShut = 48, SidebarMin = 120, SidebarMax = 200,SidebarTop = 48,
 }
 
 local Themes = {
@@ -2551,7 +2551,9 @@ local function sidebarStep(entry, before)
 end
 
 function Window:_layoutSidebar(animated)
-	local y, fullY, previous, fullPrevious = Metrics.FirstCategory, Metrics.FirstCategory, nil, nil
+	local top = Metrics.SidebarTop
+	local y, fullY, previous, fullPrevious = Metrics.FirstCategory - top, Metrics.FirstCategory, nil, nil
+	local bottom = y
 	for _, entry in self.SidebarItems do
 		fullY += sidebarStep(entry, fullPrevious)
 		fullPrevious = entry
@@ -2559,6 +2561,7 @@ function Window:_layoutSidebar(animated)
 			y += sidebarStep(entry, previous)
 			previous = entry
 			entry.Y = y
+			bottom = y + 8
 			place(entry.Root, "Position", Offset(0, y - 8), animated, "Smooth")
 		elseif entry.Category and entry.Category.Collapsed and not self.SidebarCollapsed then
 			if not entry.Hidden then
@@ -2569,6 +2572,7 @@ function Window:_layoutSidebar(animated)
 			y += sidebarStep(entry, previous)
 			previous = entry
 			entry.Y = y - Metrics.TabH / 2
+			bottom = y + Metrics.TabH / 2
 			local goal = Offset(Metrics.Pad, entry.Y)
 			if entry.Hidden then
 				entry.Hidden = false
@@ -2580,7 +2584,25 @@ function Window:_layoutSidebar(animated)
 		end
 	end
 	self.SidebarY = fullY
+	self.SidebarScroll.CanvasSize = Offset(0, math.ceil(bottom + Metrics.Pad))
 	self:_syncIndicator(animated)
+end
+
+function Window:_revealTab(tab, animated)
+	local scroll = self.SidebarScroll
+	if not scroll or tab.Hidden then return end
+	local viewH = scroll.AbsoluteSize.Y / LayerScale
+	if viewH <= 0 then return end
+	local current = scroll.CanvasPosition.Y
+	local limit = math.max(0, scroll.CanvasSize.Y.Offset - viewH)
+	local goal = current
+	if tab.Y < current + 4 then
+		goal = tab.Y - 4
+	elseif tab.Y + Metrics.TabH > current + viewH - 4 then
+		goal = tab.Y + Metrics.TabH - viewH + 4
+	end
+	goal = math.clamp(goal, 0, limit)
+	if goal ~= current then place(scroll, "CanvasPosition", Vec2(0, goal), animated, "Soft") end
 end
 
 function Window:_syncIndicator(animated)
@@ -2606,7 +2628,7 @@ end
 function Window:Category(name)
 	self:_tick("Category", name)
 	local window = self
-	local root = new("TextButton", { Size = Offset(self.SidebarW, 16) }, self.Sidebar)
+	local root = new("TextButton", { Size = Offset(self.SidebarW, 16) }, self.SidebarScroll)
 	local hovering = false
 	local color = function() return hovering and Current.Text or Current.InactiveText end
 	local text = label(root, { Fg = color, Text = name, TextSize = 9, X = Metrics.Pad, Y = 2, RowH = 12, W = 100 })
@@ -2630,7 +2652,7 @@ function Window:Category(name)
 		refresh(text)
 		arrow.Update()
 	end)
-	root.MouseButton1Click:Connect(function()
+	Scrolling.Tap(root, function()
 		if window.SidebarCollapsed then return end
 		category:SetCollapsed(not category.Collapsed, true)
 	end)
@@ -2645,7 +2667,7 @@ function Window:Tab(options)
 	local tab = setmetatable({
 		Window = self, Name = options.Name, Kind = "Tab", Y = 0, Hidden = false, Category = self.CurrentCategory,
 	}, Tab)
-	local button = new("TextButton", { Size = Offset(self.SidebarW - Metrics.Pad * 2, Metrics.TabH), ZIndex = 2, ClipsDescendants = true }, self.Sidebar)
+	Scrolling.Tap(button, function() self:SelectTab(tab) end)
 	tab.Button = button
 	tab.Fader = newFader(button)
 	local hovering = false
@@ -2703,7 +2725,8 @@ function Window:SelectTab(tab, instant)
 	end
 	tab.Page.Visible = true
 	tab.Paint()
-    self:_syncIndicator(not instant)
+	self:_syncIndicator(not instant)
+	self:_revealTab(tab, not instant)
 	if not instant then
 		self.Veil.BackgroundTransparency = 0
 		animate(self.Veil, "BackgroundTransparency", 1, "Soft")
@@ -2964,8 +2987,7 @@ local function evenClamp(value, minimum, maximum)
 end
 
 function Window:_minHeight()
-	local needed = math.ceil(self.SidebarY + Metrics.TabH / 2 + Metrics.Gap + Metrics.SearchH + Metrics.Pad)
-	return evenClamp(math.max(self.MinSize.Y, needed + needed % 2), 0, math.huge)
+	return evenClamp(self.MinSize.Y, 0, math.huge)
 end
 
 function Window:_applySize(width, height)
@@ -3071,11 +3093,8 @@ function Window:_overControl(point)
 		if inside(handle, point) then return true end
 	end
 	for _, entry in self.SidebarItems do
-		if entry.Kind == "Category" then
-			if inside(entry.Root, point) then return true end
-		elseif not entry.Hidden and inside(entry.Button, point) then
-			return true
-		end
+		local target = entry.Kind == "Category" and entry.Root or (not entry.Hidden and entry.Button)
+		if target and inside(self.SidebarScroll, point) and inside(target, point) then return true end
 	end
 	if self.CurrentTab then
 		for _, column in self.CurrentTab.Columns do
@@ -4682,7 +4701,13 @@ function Blossom.new(options)
 	win.Logo = makeIcon(sidebar, "logo", 20, "Accent", "Background", { Position = Offset(Metrics.Pad * 2, 15) })
 	win.SidebarTitle = label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.Bold, Y = 11, RowH = 28, W = 85 })
 	win.SidebarTitle:GetPropertyChangedSignal("TextBounds"):Connect(function() win:_layoutHeader() end)
-	win.Indicator = new("Frame", { Bg = "Inline", Size = Offset(Metrics.TabW - 2, Metrics.TabH - 2), Radius = Metrics.PillRadius, Border = "Outline", Visible = false }, sidebar)
+	win.SidebarScroll = new("ScrollingFrame", {
+		Name = "SidebarScroll", Position = Offset(0, Metrics.SidebarTop),
+		Size = Dim2(1, 0, 1, -(Metrics.SidebarTop + Metrics.Pad + Metrics.SearchH + Metrics.Gap)),
+		CanvasSize = Offset(0, 0), ClipsDescendants = true, ScrollingEnabled = false,
+	}, sidebar)
+	win:_addScroll(win.SidebarScroll, sidebar, -4)
+	win.Indicator = new("Frame", { Bg = "Inline", Size = Offset(Metrics.TabW - 2, Metrics.TabH - 2), Radius = Metrics.PillRadius, Border = "Outline", Visible = false }, win.SidebarScroll)
 	win.IndicatorFader = newFader(win.Indicator)
 	local searchButton = new("TextButton", {
 		Position = Dim2(0, Metrics.Pad + 1, 1, -(Metrics.Pad + Metrics.SearchH) + 1), Size = Offset(Metrics.TabW - 2, Metrics.SearchH - 2),
