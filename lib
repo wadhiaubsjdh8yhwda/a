@@ -1,3 +1,4 @@
+
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -3875,11 +3876,6 @@ local function writeAutoload(folder, name)
 	end
 end
 
-local queueTeleport = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
-if type(queueTeleport) == "function" then
-	pcall(queueTeleport, ('loadstring(game:HttpGet("%s"))()'):format(LOADER_URL))
-end
-
 function Window:BuildSettings(tab)
 	local selected
 	local saved = readAutoload(self.ConfigFolder)
@@ -4116,6 +4112,13 @@ function Window:BuildHome(tab, options)
 	local TeleportService = game:GetService("TeleportService")
 	local busy = false
 
+	local function queueLoader()
+		local queue = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
+		if type(queue) == "function" then
+			pcall(queue, ('loadstring(game:HttpGet("%s"))()'):format(LOADER_URL))
+		end
+	end
+
 	table.insert(self.Connections, TeleportService.TeleportInitFailed:Connect(function(_, _, message)
 		busy = false
 		self:Notify(message ~= "" and message or "Teleport failed.", "Error")
@@ -4129,6 +4132,7 @@ function Window:BuildHome(tab, options)
 		busy = true
 		self:Notify(message, "Info")
 		task.spawn(function()
+			queueLoader()
 			local ok, result, reason = pcall(action)
 			if not ok or result == false then
 				busy = false
