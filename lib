@@ -212,10 +212,10 @@ local BUILTIN_FONT = "rbxasset://fonts/families/BuilderSans.json"
 local BodyWeight = Enum.FontWeight.SemiBold
 local NotifyPlacements = { "Top Left", "Top Right", "Bottom Left", "Bottom Right" }
 local NotifyTypes = {
-	Info = { Icon = "status-info", Color = function() return Current.Accent end, Duration = 3 },
-	Success = { Icon = "status-success", Color = function() return RGB(112, 205, 132) end, Duration = 3 },
-	Warning = { Icon = "status-warning", Color = function() return RGB(240, 180, 70) end, Duration = 4 },
-	Error = { Icon = "status-error", Color = function() return RGB(235, 95, 95) end, Duration = 5 },
+	Info = { Title = "Info", Icon = "status-info", Color = function() return Current.Accent end, Duration = 4 },
+	Success = { Title = "Success", Icon = "status-success", Color = function() return RGB(112, 205, 132) end, Duration = 4 },
+	Warning = { Title = "Warning", Icon = "status-warning", Color = function() return RGB(240, 180, 70) end, Duration = 5 },
+	Error = { Title = "Error", Icon = "status-error", Color = function() return RGB(235, 95, 95) end, Duration = 6 },
 }
 
 local Presets = {
@@ -2811,9 +2811,37 @@ function Window:_notifyAnchor()
 	return Vec2(self.NotifyRight and 1 or 0, self.NotifyBottom and 1 or 0)
 end
 
-function Window:_notifyPosition(slot, slide)
-	local right, bottom, offset = self.NotifyRight, self.NotifyBottom, slot * 36
+local NOTIFY_W = 320
+local NOTIFY_GAP = 8
+local NOTIFY_PAD = 12
+local NOTIFY_MEDIA = 44
+local NOTIFY_SLIDE = 60
+
+function Window:_notifyPosition(offset, slide)
+	local right, bottom = self.NotifyRight, self.NotifyBottom
 	return Dim2(right and 1 or 0, right and slide or -slide, bottom and 1 or 0, bottom and -offset or offset)
+end
+
+function Window:_notifyRestack(instant)
+	local count = #self.NotifyStack
+	local first, last, step = 1, count, 1
+	if not self.NotifyBottom then first, last, step = count, 1, -1 end
+	local y = 0
+	for index = first, last, step do
+		local item = self.NotifyStack[index]
+		item.Offset = y
+		y += item.Height + NOTIFY_GAP
+		item.Frame.AnchorPoint = self:_notifyAnchor()
+		if instant then
+			snap(item.Frame, "Position", self:_notifyPosition(item.Offset, 0))
+		else
+			if not item.Placed then
+				item.Placed = true
+				snap(item.Frame, "Position", self:_notifyPosition(item.Offset, item.Slide))
+			end
+			animate(item.Frame, "Position", self:_notifyPosition(item.Offset, 0), "Settle")
+		end
+	end
 end
 
 function Window:SetNotifyPlacement(name, silent)
@@ -2821,50 +2849,149 @@ function Window:SetNotifyPlacement(name, silent)
 	self.NotifyPlacement = name
 	self.NotifyRight = string.find(name, "Right", 1, true) ~= nil
 	self.NotifyBottom = string.find(name, "Bottom", 1, true) ~= nil
-	local count = #self.NotifyStack
-	for index, item in self.NotifyStack do
-		item.Slot = self.NotifyBottom and index - 1 or count - index
-		item.Frame.AnchorPoint = self:_notifyAnchor()
-		snap(item.Frame, "Position", self:_notifyPosition(item.Slot, 0))
-	end
+	self:_notifyRestack(true)
 	if not silent then self:Notify(('Notifications moved to %s.'):format(string.lower(name))) end
+end
+
+function Window:ClearNotifications()
+	for index = #self.NotifyStack, 1, -1 do
+		local item = self.NotifyStack[index]
+		if item then item.Dismiss() end
+	end
+end
+
+local function measureNotify(text, size, width)
+	if text == "" then return 0 end
+	local service = game:GetService("TextService")
+	local params = Instance.new("GetTextBoundsParams")
+	params.Text = applyCase(text)
+	params.Font = fontOf(nil)
+	params.Size = size
+	params.Width = width
+	local ok, bounds = pcall(service.GetTextBoundsAsync, service, params)
+	if not ok then return math.ceil(size * 1.4) end
+	return math.ceil(bounds.Y)
+end
+
+local function notifyImage(value)
+	if value == nil or value == false or value == 0 or value == "0" then return nil end
+	if type(value) == "number" then
+		if NoAssets then return nil end
+		return "rbxassetid://" .. floor(value)
+	end
+	value = tostring(value)
+	if string.match(value, "^%d+$") then
+		if NoAssets then return nil end
+		return "rbxassetid://" .. value
+	end
+	if string.find(value, "rbxassetid", 1, true) and NoAssets then return nil end
+	if string.find(value, "://", 1, true) then return value end
+	return nil
 end
 
 function Window:Notify(options, typeName)
 	if type(options) == "string" then options = { Text = options, Type = typeName } end
 	local kind = NotifyTypes[options.Type or "Success"] or NotifyTypes.Success
-	local frame = new("Frame", { Bg = "Background", Size = Offset(60, 28), Radius = Metrics.FloatRadius, Border = "Outline", Visible = false }, self.Notifications)
-	makeIcon(frame, options.Icon or kind.Icon, 14, kind.Color, "Background", { Position = Offset(8, 7) })
-	local text = label(frame, { Text = options.Text, TextSize = 12, X = 28, RowH = 28, W = 340, Truncate = Enum.TextTruncate.AtEnd })
-	local entry = { Frame = frame, Fader = newFader(frame), Slot = 0 }
-	local function fit() frame.Size = Offset(math.min(math.ceil(text.TextBounds.X), 340) + 38, 28) end
-	text:GetPropertyChangedSignal("TextBounds"):Connect(fit)
-	fit()
-	table.insert(self.NotifyStack, 1, entry)
-	local function stack()
-		local count = #self.NotifyStack
-		for index, item in self.NotifyStack do
-			item.Slot = self.NotifyBottom and index - 1 or count - index
-			if not item.Placed then
-				item.Placed = true
-				item.Frame.AnchorPoint = self:_notifyAnchor()
-				item.Frame.Position = self:_notifyPosition(item.Slot, 36)
-			end
-			animate(item.Frame, "Position", self:_notifyPosition(item.Slot, 0), "Settle")
-		end
+	local accent = kind.Color
+	if typeof(options.Color) == "Color3" then
+		local custom = options.Color
+		accent = function() return custom end
 	end
+	local imageUrl = notifyImage(options.Image)
+	if not imageUrl and options.UserId then
+		imageUrl = ("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150"):format(options.UserId)
+	end
+	local title = options.Title
+	if title == nil then title = kind.Title end
+	title = title and tostring(title) or ""
+	local body = options.Text and tostring(options.Text) or ""
+	local duration = options.Duration or kind.Duration
+	local width = math.min(NOTIFY_W, math.max(220, floor(self.Screen.AbsoluteSize.X - 32)))
+	local textX = NOTIFY_PAD + NOTIFY_MEDIA + 10
+	local textW = width - textX - NOTIFY_PAD
+	local hasTitle, hasBody = title ~= "", body ~= ""
+	local bodyH = hasBody and measureNotify(body, 12, textW) or 0
+	local contentH = (hasTitle and 18 or 0) + (hasTitle and hasBody and 3 or 0) + bodyH
+	local innerH = math.max(NOTIFY_MEDIA, contentH)
+	local height = NOTIFY_PAD + innerH + 16
+	local mediaY = NOTIFY_PAD + floor((innerH - NOTIFY_MEDIA) / 2)
+	local textY = NOTIFY_PAD + floor((innerH - contentH) / 2)
+
+	local frame = new("Frame", {
+		BackgroundTransparency = 0, Size = Offset(width, height), Radius = Metrics.FloatRadius,
+		Border = "Outline", Visible = false,
+	}, self.Notifications)
+	addShadow(frame, "Large")
+
+	local radius = options.ImageStyle == "Circle" and FULL or Metrics.CardRadius
+	local media = new("Frame", {
+		Bg = "Element", Position = Offset(NOTIFY_PAD, mediaY), Size = Offset(NOTIFY_MEDIA, NOTIFY_MEDIA),
+		Radius = radius, Border = "Outline",
+	}, frame)
+	if imageUrl then
+		new("ImageLabel", {
+			Image = imageUrl, ScaleType = Enum.ScaleType.Crop, Position = Offset(1, 1),
+			Size = Dim2(1, -2, 1, -2), Radius = radius,
+		}, media)
+	else
+		makeIcon(media, options.Icon or kind.Icon, 22, accent, "Element", {
+			AnchorPoint = Vec2(0.5, 0.5), Position = Dim2(0.5, 0, 0.5, 0),
+		})
+	end
+
+	if hasTitle then
+		label(frame, {
+			Text = title, TextSize = 13, Weight = Enum.FontWeight.SemiBold, X = textX, Y = textY, RowH = 18,
+			Right = NOTIFY_PAD, Truncate = Enum.TextTruncate.AtEnd,
+		})
+	end
+	if hasBody then
+		new("TextLabel", {
+			Fg = function() return Current.Text:Lerp(Current.InactiveText, 0.35) end,
+			Text = body, TextSize = 12, TextWrapped = true,
+			Position = Offset(textX, textY + (hasTitle and 21 or 0)), Size = Offset(textW, bodyH),
+		}, frame)
+	end
+
+	local barW = width - NOTIFY_PAD * 2
+	local track = new("Frame", {
+		Bg = "Element", Position = Offset(NOTIFY_PAD, height - 9), Size = Offset(barW, 3),
+		Radius = FULL, Visible = duration > 0,
+	}, frame)
+	local fill = new("Frame", { Bg = accent, Size = Offset(barW, 3), Radius = FULL }, track)
+	addGradient(fill)
+
+	local button = new("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, frame)
+	interactive(frame, "Background", "Inline", nil, button)
+
+	local entry = { Frame = frame, Fader = newFader(frame), Height = height, Offset = 0, Slide = NOTIFY_SLIDE }
+	table.insert(self.NotifyStack, 1, entry)
+
 	function entry.Dismiss()
 		if entry.Gone then return end
 		entry.Gone = true
-		table.remove(self.NotifyStack, table.find(self.NotifyStack, entry))
-		animate(frame, "Position", self:_notifyPosition(entry.Slot, 36), "Smooth")
+		local index = table.find(self.NotifyStack, entry)
+		if index then table.remove(self.NotifyStack, index) end
+		animate(frame, "Position", self:_notifyPosition(entry.Offset, entry.Slide), "Smooth")
 		entry.Fader:Hide(function() frame:Destroy() end)
-		stack()
+		self:_notifyRestack(false)
 	end
-	stack()
+
+	button.MouseButton1Click:Connect(function()
+		entry.Dismiss()
+		fire(options.Callback)
+	end)
+
+	self:_notifyRestack(false)
 	entry.Fader:Show()
 	if #self.NotifyStack > 6 then self.NotifyStack[#self.NotifyStack].Dismiss() end
-	task.delay(options.Duration or kind.Duration, entry.Dismiss)
+
+	if duration > 0 then
+		game:GetService("TweenService"):Create(fill, TweenInfo.new(duration, Enum.EasingStyle.Linear), { Size = Offset(0, 3) }):Play()
+		task.delay(duration, entry.Dismiss)
+	end
+
+	return entry
 end
 
 function Window:ApplyTheme(name, silent)
