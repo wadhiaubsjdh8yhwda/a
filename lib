@@ -1680,94 +1680,211 @@ function Section:Label(options)
 	return object
 end
 
-function Section:Paragraph(options)
-	local titleText = options.Title or options.Name or ""
-	local item = self:_item(44, "Paragraph", titleText, false)
-	local card = new("Frame", {
-		Bg = "Element",
-		Border = "Outline",
-		Radius = Metrics.Radius,
-		Position = Offset(1, 1),
-		Size = Dim2(1, -2, 1, -2),
-	}, item.Frame)
-	addGradient(card)
+do
+	local textService = game:GetService("TextService")
 
-	local title = new("TextLabel", {
-		Fg = "Text",
-		Text = titleText,
-		TextSize = 13,
-		Weight = Enum.FontWeight.Bold,
-		TextWrapped = true,
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Position = Offset(10, 8),
-		Size = Dim2(1, -20, 0, 0),
-	}, card)
-
-	local body = new("TextLabel", {
-		Fg = "InactiveText",
-		Text = options.Text or "",
-		TextSize = 12,
-		TextWrapped = true,
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Size = Dim2(1, -20, 0, 0),
-	}, card)
-
-	local function fit()
-		if not item.Frame.Parent then return end
-
-		local titleHeight = title.Text ~= "" and math.ceil(title.AbsoluteSize.Y) or 0
-		local bodyHeight = body.Text ~= "" and math.ceil(body.AbsoluteSize.Y) or 0
-		local gap = titleHeight > 0 and bodyHeight > 0 and 4 or 0
-		body.Position = Offset(10, 8 + titleHeight + gap)
-
-		local height = 18 + titleHeight + gap + bodyHeight
-		if item.Height == height then return end
-
-		item.Height = height
-		item.Frame.Size = Dim2(1, 0, 0, height)
-		self:Layout(false)
-	end
-
-	title:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
-	body:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
-	fit()
-
-	local section = self
-	local paragraph = { Item = item, Instance = card }
-
-	function paragraph:Set(values)
-		if not item.Frame.Parent then return end
-
-		local name = values.Title or values.Name
-		if name ~= nil then
-			item.Name = name
-			setText(title, name)
+	local function layoutWidth(frame)
+		local scale = 1
+		local ancestor = frame
+		while ancestor and ancestor:IsA("GuiObject") do
+			local uiScale = ancestor:FindFirstChildOfClass("UIScale")
+			if uiScale then
+				scale *= uiScale.Scale
+			end
+			ancestor = ancestor.Parent
 		end
-		if values.Text ~= nil then
-			setText(body, values.Text)
+
+		if scale <= 0 then return 0 end
+		return math.floor(frame.AbsoluteSize.X / scale + 0.5)
+	end
+
+	local function measure(label, width)
+		if label.Text == "" then return Vector2.zero end
+
+		local params = Instance.new("GetTextBoundsParams")
+		params.Text = label.Text
+		params.Font = label.FontFace
+		params.Size = label.TextSize
+		params.Width = width
+
+		local ok, bounds = pcall(textService.GetTextBoundsAsync, textService, params)
+		params:Destroy()
+		return ok and bounds or nil
+	end
+
+	local function watchLayout(frame, labels, layout)
+		local revision = 0
+
+		local function schedule()
+			revision += 1
+			local requested = revision
+
+			task.defer(function()
+				local function isCurrent()
+					return requested == revision and frame.Parent ~= nil
+				end
+
+				if not isCurrent() then return end
+				local width = layoutWidth(frame)
+				if width > 0 then
+					layout(width, isCurrent)
+				end
+			end)
 		end
-		fit()
+
+		local lastWidth
+		frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			local width = layoutWidth(frame)
+			if width == lastWidth then return end
+			lastWidth = width
+			schedule()
+		end)
+
+		for _, label in labels do
+			label:GetPropertyChangedSignal("Text"):Connect(schedule)
+			label:GetPropertyChangedSignal("FontFace"):Connect(schedule)
+			label:GetPropertyChangedSignal("TextSize"):Connect(schedule)
+		end
+
+		schedule()
+		return schedule
 	end
 
-	function paragraph:Remove()
-		local index = table.find(section.Items, item)
-		if not index then return end
+	function Section:Divider(text)
+		local hasText = type(text) == "string" and text ~= ""
+		local height = hasText and 18 or Metrics.DividerH
+		local item = self:_item(height, "Divider", nil, false)
 
-		table.remove(section.Items, index)
-		item.Frame:Destroy()
-		section:Layout(false)
+		local function makeLine()
+			return new("Frame", {
+				Bg = function()
+					return Current.Outline:Lerp(Current.InactiveText, 0.45)
+				end,
+				Position = Offset(0, math.floor(height / 2)),
+				Size = Dim2(1, 0, 0, 1),
+			}, item.Frame)
+		end
+
+		local left = makeLine()
+		if not hasText then return item end
+
+		local right = makeLine()
+		left.Size = Offset(0, 1)
+		right.Size = Offset(0, 1)
+		right.AnchorPoint = Vec2(1, 0)
+		right.Position = Dim2(1, 0, 0, math.floor(height / 2))
+
+		local caption = new("TextLabel", {
+			Fg = "InactiveText",
+			Text = text,
+			TextSize = 11,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextYAlignment = Enum.TextYAlignment.Center,
+			AnchorPoint = Vec2(0.5, 0),
+			Position = Dim2(0.5, 0, 0, 0),
+			Size = Offset(0, height),
+		}, item.Frame)
+
+		watchLayout(item.Frame, { caption }, function(width, isCurrent)
+			local bounds = measure(caption, 0)
+			if not bounds or not isCurrent() then return end
+
+			local gap = math.min(8, math.floor(width / 8))
+			local captionWidth = math.min(math.ceil(bounds.X) + 2, math.max(0, width - 4 * gap))
+			local lineWidth = math.max(0, math.floor((width - captionWidth) / 2) - gap)
+
+			caption.Size = Offset(captionWidth, height)
+			left.Size = Offset(lineWidth, 1)
+			right.Size = Offset(lineWidth, 1)
+		end)
+
+		return item
 	end
 
-	return paragraph
-end
+	function Section:Paragraph(options)
+		local titleText = options.Title or options.Name or ""
+		local item = self:_item(44, "Paragraph", titleText, false)
+		local card = new("Frame", {
+			Bg = "Element",
+			Border = "Outline",
+			Radius = Metrics.Radius,
+			Position = Offset(1, 1),
+			Size = Dim2(1, -2, 1, -2),
+		}, item.Frame)
+		addGradient(card)
 
-function Section:Divider()
-	local item = self:_item(Metrics.DividerH, "Divider", nil, false)
-	new("Frame", {
-		Bg = function() return Current.Outline:Lerp(Current.InactiveText, 0.45) end,
-		Position = Offset(0, floor(Metrics.DividerH / 2)), Size = Dim2(1, 0, 0, 1),
-	}, item.Frame)
-	return item
+		local title = new("TextLabel", {
+			Fg = "Text",
+			Text = titleText,
+			TextSize = 13,
+			Weight = Enum.FontWeight.Bold,
+			TextWrapped = true,
+			Position = Offset(10, 8),
+			Size = Dim2(1, -20, 0, 16),
+		}, card)
+
+		local body = new("TextLabel", {
+			Fg = "InactiveText",
+			Text = options.Text or "",
+			TextSize = 12,
+			TextWrapped = true,
+			Position = Offset(10, 28),
+			Size = Dim2(1, -20, 0, 14),
+		}, card)
+
+		local schedule = watchLayout(item.Frame, { title, body }, function(width, isCurrent)
+			local textWidth = math.max(1, width - 22)
+			local titleBounds = measure(title, textWidth)
+			if not titleBounds or not isCurrent() then return end
+
+			local bodyBounds = measure(body, textWidth)
+			if not bodyBounds or not isCurrent() then return end
+
+			local titleHeight = math.ceil(titleBounds.Y)
+			local bodyHeight = math.ceil(bodyBounds.Y)
+			local gap = titleHeight > 0 and bodyHeight > 0 and 4 or 0
+
+			title.Size = Dim2(1, -20, 0, titleHeight)
+			body.Size = Dim2(1, -20, 0, bodyHeight)
+			body.Position = Offset(10, 8 + titleHeight + gap)
+
+			local height = 18 + titleHeight + gap + bodyHeight
+			if item.Height == height then return end
+
+			item.Height = height
+			item.Frame.Size = Dim2(1, 0, 0, height)
+			self:Layout(false)
+		end)
+
+		local section = self
+		local paragraph = { Item = item, Instance = card }
+
+		function paragraph:Set(values)
+			if not item.Frame.Parent then return end
+
+			local name = values.Title or values.Name
+			if name ~= nil then
+				item.Name = name
+				setText(title, name)
+			end
+			if values.Text ~= nil then
+				setText(body, values.Text)
+			end
+			schedule()
+		end
+
+		function paragraph:Remove()
+			local index = table.find(section.Items, item)
+			if not index then return end
+
+			table.remove(section.Items, index)
+			item.Frame:Destroy()
+			section:Layout(false)
+		end
+
+		return paragraph
+	end
 end
 
 function Section:Keybind(options)
