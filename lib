@@ -1680,6 +1680,87 @@ function Section:Label(options)
 	return object
 end
 
+function Section:Paragraph(options)
+	local titleText = options.Title or options.Name or ""
+	local item = self:_item(44, "Paragraph", titleText, false)
+	local card = new("Frame", {
+		Bg = "Element",
+		Border = "Outline",
+		Radius = Metrics.Radius,
+		Position = Offset(1, 1),
+		Size = Dim2(1, -2, 1, -2),
+	}, item.Frame)
+	addGradient(card)
+
+	local title = new("TextLabel", {
+		Fg = "Text",
+		Text = titleText,
+		TextSize = 13,
+		Weight = Enum.FontWeight.Bold,
+		TextWrapped = true,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Position = Offset(10, 8),
+		Size = Dim2(1, -20, 0, 0),
+	}, card)
+
+	local body = new("TextLabel", {
+		Fg = "InactiveText",
+		Text = options.Text or "",
+		TextSize = 12,
+		TextWrapped = true,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = Dim2(1, -20, 0, 0),
+	}, card)
+
+	local function fit()
+		if not item.Frame.Parent then return end
+
+		local titleHeight = title.Text ~= "" and math.ceil(title.AbsoluteSize.Y) or 0
+		local bodyHeight = body.Text ~= "" and math.ceil(body.AbsoluteSize.Y) or 0
+		local gap = titleHeight > 0 and bodyHeight > 0 and 4 or 0
+		body.Position = Offset(10, 8 + titleHeight + gap)
+
+		local height = 18 + titleHeight + gap + bodyHeight
+		if item.Height == height then return end
+
+		item.Height = height
+		item.Frame.Size = Dim2(1, 0, 0, height)
+		self:Layout(false)
+	end
+
+	title:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+	body:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+	fit()
+
+	local section = self
+	local paragraph = { Item = item, Instance = card }
+
+	function paragraph:Set(values)
+		if not item.Frame.Parent then return end
+
+		local name = values.Title or values.Name
+		if name ~= nil then
+			item.Name = name
+			setText(title, name)
+		end
+		if values.Text ~= nil then
+			setText(body, values.Text)
+		end
+		fit()
+	end
+
+	function paragraph:Remove()
+		local index = table.find(section.Items, item)
+		if not index then return end
+
+		table.remove(section.Items, index)
+		item.Frame:Destroy()
+		section:Layout(false)
+	end
+
+	return paragraph
+end
+
 function Section:Divider()
 	local item = self:_item(Metrics.DividerH, "Divider", nil, false)
 	new("Frame", {
