@@ -1385,6 +1385,102 @@ local function makeEditable(chip, text, read, write, apply, fit)
 	end)
 end
 
+function Section:_suffixControl(item, options, onWidth, onChange)
+	local win = self.Window
+	local editable = options.SuffixEditable == true and type(options.Suffixes) == "table" and #options.Suffixes > 0
+	local control = {
+		Editable = editable,
+		Value = options.Suffix or "",
+		Allowed = editable and table.clone(options.Suffixes) or {},
+	}
+
+	local function trim(value)
+		return (string.match(value, "^%s*(.-)%s*$"))
+	end
+
+	function control:Resolve(input)
+		if type(input) ~= "string" then return nil end
+		local wanted = trim(input)
+		for _, candidate in control.Allowed do
+			if trim(candidate) == wanted then return candidate end
+		end
+		local lowered = string.lower(wanted)
+		for _, candidate in control.Allowed do
+			if string.lower(trim(candidate)) == lowered then return candidate end
+		end
+		return nil
+	end
+
+	if not editable then
+		function control:Set()
+			return false
+		end
+		return control
+	end
+
+	control.Value = control:Resolve(control.Value) or control.Allowed[1]
+
+	local chip, text = makeChip(item.Frame, "", true, Metrics.ValueChipH)
+	chip.Position = Dim2(1, -1, 0, 0)
+	local apply, fit = fitChip(chip, text, 24, function(width) onWidth(width, chip) end)
+	local height = chip.Size.Y.Offset
+
+	local function render()
+		local shown = trim(control.Value)
+		setText(text, shown == "" and "-" or shown)
+	end
+
+	function control:Set(input, silent)
+		local resolved = control:Resolve(input)
+		if resolved == nil then return false end
+		if resolved == control.Value then return true end
+		control.Value = resolved
+		render()
+		onChange(resolved, silent)
+		return true
+	end
+
+	local hit = new("TextButton", { Size = Dim2(1, 0, 1, 0), ZIndex = 2 }, chip)
+	interactive(chip, "Element", nil, nil, hit)
+	local editing = false
+	local stroke = chip:FindFirstChildOfClass("UIStroke")
+	bind(stroke, "Color", function() return editing and Current.Accent or Current.Outline end)
+	local box = new("TextBox", {
+		Fg = "Text", TextSize = 11, Visible = false, ZIndex = 3, ClearTextOnFocus = false,
+		Position = Offset(4, capOffset(height, 11)), Size = Dim2(1, -8, 0, height),
+	}, chip)
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		if editing then apply(math.ceil(box.TextBounds.X)) end
+	end)
+	Scrolling.Tap(hit, function()
+		editing = true
+		refresh(stroke)
+		box.Text = trim(control.Value)
+		text.Visible, box.Visible = false, true
+		box:CaptureFocus()
+		box.CursorPosition = #box.Text + 1
+		box.SelectionStart = 1
+	end)
+	box.FocusLost:Connect(function()
+		if not editing then return end
+		editing = false
+		refresh(stroke)
+		box.Visible, text.Visible = false, true
+		if not control:Set(box.Text) then
+			local names = {}
+			for _, candidate in control.Allowed do
+				local shown = trim(candidate)
+				table.insert(names, shown == "" and "(empty)" or shown)
+			end
+			win:Notify({ Title = "Invalid suffix", Text = "Allowed: " .. table.concat(names, ", "), Type = "Warning" })
+		end
+		fit()
+	end)
+
+	render()
+	return control
+end
+
 function Column:Layout(animated)
 	local y = 0
 	for _, section in self.Sections do
@@ -1942,13 +2038,34 @@ function Section:Slider(options)
 	local item = self:_item(Metrics.SliderH, "Slider", options.Name)
 	local caption = label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
 	local minimum, maximum = options.Min or 0, options.Max or 100
-	local decimals, suffix = options.Decimals or 0, options.Suffix or ""
+	local decimals = options.Decimals or 0
 	local slider = { Value = minimum, Item = item, Callback = options.Callback }
 	local chip, chipText = makeChip(item.Frame, "", true, Metrics.ValueChipH)
-	chip.Position = Dim2(1, -1, 0, 0)
-	local apply, fit = fitChip(chip, chipText, 24, function(width) caption.Size = Dim2(1, -(width + Metrics.Gap), 0, Metrics.Row) end)
+	local valueWidth, suffixWidth, suffixChip = 24, 0, nil
+	local function layoutChips()
+		local offset = 1
+		if suffixChip then offset = suffixWidth + Metrics.ChipGap + 1 end
+		chip.Position = Dim2(1, -offset, 0, 0)
+		caption.Size = Dim2(1, -(valueWidth + offset - 1 + Metrics.Gap), 0, Metrics.Row)
+	end
+	local apply, fit = fitChip(chip, chipText, 24, function(width)
+		valueWidth = width
+		layoutChips()
+	end)
+	local suffix = self:_suffixControl(item, options, function(width, frame)
+		suffixWidth, suffixChip = width, frame
+		layoutChips()
+	end, function(value, silent)
+		slider.Suffix = value
+		if not silent then fire(options.SuffixCallback, value, slider.Value) end
+	end)
+	slider.Suffix = suffix.Value
 	local track, fill, hit = makeTrack(item.Frame)
 	local knob = makeKnob(track)
+
+	local function numberText()
+		return formatNumber(slider.Value, decimals) .. (suffix.Editable and "" or suffix.Value)
+	end
 
 	local function render(animated)
 		local alpha = maximum == minimum and 0 or (slider.Value - minimum) / (maximum - minimum)
@@ -1962,9 +2079,13 @@ function Section:Slider(options)
 		value = math.clamp(floor(value / step + 0.5) * step, minimum, maximum)
 		local changed = value ~= slider.Value
 		slider.Value = value
-		setText(chipText, formatNumber(value, decimals) .. suffix)
+		setText(chipText, numberText())
 		render(animated ~= false)
-		if changed and not silent then fire(slider.Callback, value) end
+		if changed and not silent then fire(slider.Callback, value, slider.Suffix) end
+	end
+
+	function slider:SetSuffix(value, silent)
+		return suffix:Set(value, silent)
 	end
 
 	makeEditable(chip, chipText, function() return formatNumber(slider.Value, decimals) end, function(number) slider:Set(number) end, apply, fit)
@@ -1978,7 +2099,8 @@ function Section:Slider(options)
 
 	table.insert(self.Window.ResizeJobs, function() render(false) end)
 	slider:Set(options.Default or minimum, true, false)
-	register(self, slider, options, item)
+	local flag = register(self, slider, options, item)
+	if flag and suffix.Editable then self.Window.Flags[flag .. "/Suffix"] = suffix end
 	return slider
 end
 
@@ -1986,23 +2108,40 @@ function Section:RangeSlider(options)
 	local item = self:_item(Metrics.SliderH, "Range Slider", options.Name)
 	local caption = label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
 	local minimum, maximum = options.Min or 0, options.Max or 100
-	local decimals, suffix = options.Decimals or 0, options.Suffix or ""
+	local decimals = options.Decimals or 0
 	local default = options.Default or { minimum, maximum }
 	local range = { Value = { default[1], default[2] }, Item = item, Callback = options.Callback }
 	local highChip, highText = makeChip(item.Frame, "", true, Metrics.ValueChipH)
 	local lowChip, lowText = makeChip(item.Frame, "", true, Metrics.ValueChipH)
-	highChip.Position = Dim2(1, -1, 0, 0)
-	local highWidth, lowWidth = 24, 24
+	local highWidth, lowWidth, suffixWidth, suffixChip = 24, 24, 0, nil
 	local function layoutChips()
-		lowChip.Position = Dim2(1, -(highWidth + Metrics.ChipGap + 1), 0, 0)
-		caption.Size = Dim2(1, -(highWidth + lowWidth + Metrics.ChipGap + Metrics.Gap), 0, Metrics.Row)
+		local offset = 1
+		if suffixChip then offset = suffixWidth + Metrics.ChipGap + 1 end
+		highChip.Position = Dim2(1, -offset, 0, 0)
+		lowChip.Position = Dim2(1, -(offset + highWidth + Metrics.ChipGap), 0, 0)
+		caption.Size = Dim2(1, -(offset - 1 + highWidth + lowWidth + Metrics.ChipGap + Metrics.Gap), 0, Metrics.Row)
 	end
 	local applyHigh, fitHigh = fitChip(highChip, highText, 24, function(width) highWidth = width; layoutChips() end)
 	local applyLow, fitLow = fitChip(lowChip, lowText, 24, function(width) lowWidth = width; layoutChips() end)
+	local suffix = self:_suffixControl(item, options, function(width, frame)
+		suffixWidth, suffixChip = width, frame
+		layoutChips()
+	end, function(value, silent)
+		range.Suffix = value
+		if not silent then fire(options.SuffixCallback, value, range.Value) end
+	end)
+	range.Suffix = suffix.Value
 	local track, fill, hit = makeTrack(item.Frame)
 	local lowKnob, highKnob = makeKnob(track), makeKnob(track)
 
-	local function alphaOf(value) return (value - minimum) / (maximum - minimum) end
+	local function alphaOf(value)
+		if maximum == minimum then return 0 end
+		return (value - minimum) / (maximum - minimum)
+	end
+
+	local function numberText(value)
+		return formatNumber(value, decimals) .. (suffix.Editable and "" or suffix.Value)
+	end
 
 	local function render(animated)
 		local width = trackWidth(self.Window)
@@ -2013,17 +2152,24 @@ function Section:RangeSlider(options)
 		place(fill, "Size", Dim2(0, high - low, 1, 0), animated, "Follow")
 	end
 
-	function range:Set(value, silent, animated)
-		range.Value = { math.min(value[1], value[2]), math.max(value[1], value[2]) }
-		setText(lowText, formatNumber(range.Value[1], decimals) .. suffix)
-		setText(highText, formatNumber(range.Value[2], decimals) .. suffix)
-		render(animated ~= false)
-		if not silent then fire(range.Callback, range.Value) end
-	end
-
 	local function snapped(value)
 		local step = 10 ^ -decimals
 		return math.clamp(floor(value / step + 0.5) * step, minimum, maximum)
+	end
+
+	function range:Set(value, silent, animated)
+		local first, second = snapped(value[1]), snapped(value[2])
+		local low, high = math.min(first, second), math.max(first, second)
+		local changed = low ~= range.Value[1] or high ~= range.Value[2]
+		range.Value = { low, high }
+		setText(lowText, numberText(low))
+		setText(highText, numberText(high))
+		render(animated ~= false)
+		if changed and not silent then fire(range.Callback, range.Value, range.Suffix) end
+	end
+
+	function range:SetSuffix(value, silent)
+		return suffix:Set(value, silent)
 	end
 
 	makeEditable(lowChip, lowText, function() return formatNumber(range.Value[1], decimals) end, function(number)
@@ -2056,7 +2202,8 @@ function Section:RangeSlider(options)
 
 	table.insert(self.Window.ResizeJobs, function() render(false) end)
 	range:Set(range.Value, true, false)
-	register(self, range, options, item)
+	local flag = register(self, range, options, item)
+	if flag and suffix.Editable then self.Window.Flags[flag .. "/Suffix"] = suffix end
 	return range
 end
 
