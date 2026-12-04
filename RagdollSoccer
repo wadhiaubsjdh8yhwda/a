@@ -28,7 +28,7 @@ if getgenv().MystrixHub then
     task.wait(0.2)
 end
 
-local CURRENT_VERSION = "v2.0"
+local CURRENT_VERSION = "v2.1"
 local DISCORD_INVITE = "46JkThWjPB"
 
 local Services = setmetatable({}, {
@@ -396,6 +396,71 @@ function MystrixHub.Functions.StartNoCooldown()
     return true
 end
 
+getgenv().MystrixPingSpoof = getgenv().MystrixPingSpoof or { Enabled = false, Min = 40, Max = 90, Send = nil }
+getgenv().MystrixPingSpoof.Enabled = false
+
+function MystrixHub.Functions.PingSpoofValue()
+    local cfg = getgenv().MystrixPingSpoof
+    local lo = math.clamp(math.min(cfg.Min, cfg.Max), 0, 999)
+    local hi = math.clamp(math.max(cfg.Min, cfg.Max), 0, 999)
+    return math.floor(lo + math.random() * (hi - lo) + 0.5)
+end
+
+function MystrixHub.Functions.StopPingSpoof()
+    local st = MystrixHub.PingSpoof
+    MystrixHub.PingSpoof = nil
+    if not st then return end
+    for _, c in ipairs(st.Conns) do
+        pcall(function() c:Disconnect() end)
+    end
+    local ok, real = pcall(LocalPlayer.GetNetworkPing, LocalPlayer)
+    if ok and type(real) == "number" and real > 0 then
+        pcall(LocalPlayer.SetAttribute, LocalPlayer, "Ping", math.round(real * 1000))
+    end
+end
+
+function MystrixHub.Functions.StartPingSpoof()
+    local F = MystrixHub.Functions
+    F.StopPingSpoof()
+    local cfg = getgenv().MystrixPingSpoof
+    local st = { Conns = {}, Value = nil, Next = 0 }
+    MystrixHub.PingSpoof = st
+    local function apply(v)
+        st.Value = v
+        pcall(LocalPlayer.SetAttribute, LocalPlayer, "Ping", v)
+        local send = cfg.Send
+        if type(send) == "function" then
+            pcall(send, v)
+        end
+    end
+    st.Conns[1] = RunService.Heartbeat:Connect(function()
+        if not cfg.Enabled then return end
+        local now = os.clock()
+        if now < st.Next then return end
+        st.Next = now + 0.5 + math.random() * 0.5
+        apply(F.PingSpoofValue())
+    end)
+    st.Conns[2] = LocalPlayer:GetAttributeChangedSignal("Ping"):Connect(function()
+        if not cfg.Enabled or st.Value == nil then return end
+        if LocalPlayer:GetAttribute("Ping") ~= st.Value then
+            pcall(LocalPlayer.SetAttribute, LocalPlayer, "Ping", st.Value)
+        end
+    end)
+    MystrixHub.ConnectionController.Insert({ Disconnect = function()
+        MystrixHub.Functions.StopPingSpoof()
+    end })
+    return true
+end
+
+function MystrixHub.Functions.ApplyPingSpoof()
+    local F = MystrixHub.Functions
+    if getgenv().MystrixPingSpoof.Enabled then
+        return F.StartPingSpoof()
+    end
+    F.StopPingSpoof()
+    return true
+end
+
 getgenv().MystrixAutoPoke = getgenv().MystrixAutoPoke or { Enabled = false, Range = 6 }
 
 function MystrixHub.Functions.GetPokeAction()
@@ -496,40 +561,141 @@ function MystrixHub.Functions.ReleaseAllBindings()
     if F then F.Until = 0 end
 end
 
-function MystrixHub.Functions.PokeOpportunity(target, range)
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("Root")
-    local cm = char and char:FindFirstChildOfClass("ControllerManager")
-    if not (root and cm and target) then return false end
-    local gc = cm:FindFirstChild("GroundController")
-    if not gc or cm.ActiveController ~= gc then return false end
-    local ball = MystrixHub.Functions.GetBall()
-    if not ball or ball:GetAttribute("Possessor") ~= target:GetAttribute("DribbleId") then return false end
-    local bp, bv = ball.Position, ball.AssemblyLinearVelocity
+function MystrixHub.Functions.PokeLegsModule()
+    local H = MystrixHub
+    if H.PokeLegsRef then return H.PokeLegsRef end
+    local ok, mod = pcall(function()
+        local g = Services.ReplicatedStorage:WaitForChild("Shared", 5):WaitForChild("Game", 5)
+        return require(g:WaitForChild("MannequinAnimation", 5):WaitForChild("PokeLegs", 5))
+    end)
+    if ok and type(mod) == "table" then
+        H.PokeLegsRef = mod
+        return mod
+    end
+    return nil
+end
+
+function MystrixHub.Functions.RestorePokeReach()
+    local saved = MystrixHub.PokeReachSaved
+    MystrixHub.PokeReachSaved = nil
+    if not saved then return end
+    for k, v in pairs(saved.Orig) do
+        pcall(function() saved.Mod[k] = v end)
+    end
+end
+
+function MystrixHub.Functions.ApplyPokeReach()
+    local H = MystrixHub
+    local mod = H.Functions.PokeLegsModule()
+    if not mod then return false end
+    local saved = H.PokeReachSaved
+    if not saved or saved.Mod ~= mod then
+        saved = { Mod = mod, Orig = {} }
+        for _, k in ipairs({ "MAX_REACH", "MAX_TURN", "MAX_HEIGHT" }) do
+            if type(mod[k]) ~= "number" then return false end
+            saved.Orig[k] = mod[k]
+        end
+        H.PokeReachSaved = saved
+        H.ConnectionController.Insert({ Disconnect = function()
+            H.Functions.RestorePokeReach()
+        end })
+    end
+    local boost = math.clamp(getgenv().MystrixAutoPoke.ReachBoost or 1, 1, 2)
+    local o = saved.Orig
+    local ok = pcall(function()
+        mod.MAX_REACH = o.MAX_REACH * boost
+        mod.MAX_HEIGHT = o.MAX_HEIGHT * (1 + (boost - 1) * 0.5)
+        mod.MAX_TURN = math.min(o.MAX_TURN * (1 + (boost - 1) * 0.5), math.pi)
+    end)
+    return ok
+end
+
+function MystrixHub.Functions.PokeBallState(ball)
     local view = MystrixHub.Functions.ClientModule("BallView")
     if view and type(view.freeState) == "function" then
         local ok, pos, vel = pcall(view.freeState)
         if ok and typeof(pos) == "Vector3" and typeof(vel) == "Vector3" then
-            bp, bv = pos, vel
+            return pos, vel
         end
     end
-    local aim = bp + Vector3.new(bv.X, 0, bv.Z) * 0.14 - root.Position
-    local flat = Vector3.new(aim.X, 0, aim.Z)
-    local dist = flat.Magnitude
-    if dist < 0.8 or dist > math.min(range, 7.4) then return false end
-    local look = root.CFrame.LookVector
-    local face = Vector3.new(look.X, 0, look.Z)
-    if face.Magnitude < 0.01 or face.Unit:Dot(flat.Unit) < -0.17 then return false end
-    if math.abs(bp.Y - root.Position.Y) > 6 then return false end
+    return ball.Position, ball.AssemblyLinearVelocity
+end
+
+function MystrixHub.Functions.PokeIdle(char)
+    local F = MystrixHub.Functions
+    local mod = F.MannequinClientModule()
+    if not mod then return true end
+    local ok, anim = pcall(mod.getAnimator, char)
+    if not (ok and anim) then return true end
+    if anim.kick then return false end
+    local kickS, headS, pokeS = anim.kickS, anim.headS, anim.pokeS
+    if kickS and not kickS.done then return false end
+    if headS and not headS.done then return false end
+    if pokeS and not pokeS.done then return false end
+    local legs = F.PokeLegsModule()
+    if legs and type(legs.reaching) == "function" then
+        local okr, reaching = pcall(legs.reaching, anim)
+        if okr and reaching then return false end
+    end
     return true
 end
 
+function MystrixHub.Functions.PokeEvaluate(cfg, target)
+    local F = MystrixHub.Functions
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("Root")
+    local cm = char and char:FindFirstChildOfClass("ControllerManager")
+    local ball = F.GetBall()
+    if not (root and cm and ball and target) then return nil end
+    local gc = cm:FindFirstChild("GroundController")
+    if not gc or cm.ActiveController ~= gc then return nil end
+    if ball:GetAttribute("Possessor") ~= target:GetAttribute("DribbleId") then return nil end
+    local legs = F.PokeLegsModule()
+    local lead = legs and type(legs.CONTACT) == "number" and legs.CONTACT or 0
+    local bp, bv = F.PokeBallState(ball)
+    local contact = bp + Vector3.new(bv.X, 0, bv.Z) * lead
+    local rp = root.Position
+    local flat = Vector3.new(contact.X - rp.X, 0, contact.Z - rp.Z)
+    local dist = flat.Magnitude
+    if dist < 0.3 then return nil end
+    local limit = cfg.Range
+    if legs and type(legs.MAX_REACH) == "number" then
+        limit = math.min(limit, legs.MAX_REACH)
+    end
+    local rv = root.AssemblyLinearVelocity
+    local closing = (Vector3.new(rv.X, 0, rv.Z) - Vector3.new(bv.X, 0, bv.Z)):Dot(flat / dist)
+    local eff = dist - math.max(closing, 0) * 0.06
+    if eff > limit then return nil end
+    local look = root.CFrame.LookVector
+    local face = Vector3.new(look.X, 0, look.Z)
+    if face.Magnitude < 0.01 then return nil end
+    local align = face.Unit:Dot(flat / dist)
+    if legs and type(legs.MAX_TURN) == "number" and align < math.cos(legs.MAX_TURN) then return nil end
+    local view = F.ClientModule("BallView")
+    if view and type(view.groundBallY) == "function" and legs and type(legs.MAX_HEIGHT) == "number" then
+        local okg, gy = pcall(view.groundBallY, contact)
+        if okg and type(gy) == "number" and contact.Y - (gy - 0.84) > legs.MAX_HEIGHT then return nil end
+    end
+    local carrier = target:FindFirstChild("Root")
+    local gap = 0
+    if carrier then
+        local cd = bp - carrier.Position
+        gap = Vector3.new(cd.X, 0, cd.Z).Magnitude
+    end
+    if eff > limit * 0.62 and gap < (cfg.MinGap or 1.5) then return nil end
+    return { dist = dist, gap = gap, align = align }
+end
+
 function MystrixHub.Functions.StopAutoPoke()
+    pcall(function() RunService:UnbindFromRenderStep("MystrixPokeChase") end)
     local state = MystrixHub.AutoPoke
     MystrixHub.AutoPoke = nil
     if state then
         if state.Conn then
             pcall(function() state.Conn:Disconnect() end)
+        end
+        if state.Controlling and state.Cm and state.Cm.Parent then
+            pcall(function() state.Cm.MovingDirection = Vector3.zero end)
         end
         if state.Binding then
             pcall(function() state.Binding:Fire(false) end)
@@ -542,37 +708,394 @@ function MystrixHub.Functions.StartAutoPoke()
     local F = MystrixHub.Functions
     F.StopAutoPoke()
     F.GetPokeBinding()
-    local st = { Acc = 0, Next = 0, Target = nil, Seen = 0 }
+    local cfg = getgenv().MystrixAutoPoke
+    if cfg.Chase == nil then cfg.Chase = false end
+    if cfg.ChaseRange == nil then cfg.ChaseRange = 18 end
+    if cfg.ReachBoost == nil then cfg.ReachBoost = 1 end
+    if cfg.MinGap == nil then cfg.MinGap = 1.5 end
+    local st = { Acc = 0, Next = 0, Target = nil, Streak = 0, Controlling = false }
     MystrixHub.AutoPoke = st
+
     st.Conn = RunService.Heartbeat:Connect(function(dt)
         st.Acc += dt
-        if st.Acc < 0.05 then return end
+        if st.Acc < 0.03 then return end
         st.Acc = 0
-        local cfg = getgenv().MystrixAutoPoke
-        if not cfg.Enabled then return end
+        st.ChaseModel = nil
+        local c = getgenv().MystrixAutoPoke
+        if not c.Enabled then
+            st.Streak = 0
+            return
+        end
         local now = os.clock()
-        if now < st.Next then return end
         local char = LocalPlayer.Character
-        if not char or F.MatchPaused(char) then return end
+        if not char or F.MatchPaused(char) then
+            st.Streak = 0
+            return
+        end
         local bodyState = char:GetAttribute("BodyState")
-        if bodyState ~= nil and bodyState ~= "Animated" then return end
+        if bodyState ~= nil and bodyState ~= "Animated" then
+            st.Streak = 0
+            return
+        end
         if MystrixHub.TrickActive or now < (MystrixHub.ShotNext or 0) then return end
+        if not F.PokeIdle(char) then
+            st.Streak = 0
+            return
+        end
+        local target, distance = F.FindPokeTarget()
+        if not target then
+            st.Target, st.Streak = nil, 0
+            return
+        end
+        if c.Chase and distance <= c.ChaseRange then
+            st.ChaseModel = target
+            st.ChaseAt = now
+        end
+        if now < st.Next then return end
         local readyAt = LocalPlayer:GetAttribute("PokeReadyAt")
         if type(readyAt) == "number" and readyAt > workspace:GetServerTimeNow() + 0.03 then return end
-        local target, distance = F.FindPokeTarget()
-        if not target or not distance or distance > math.min(cfg.Range + 1, 9) then
-            st.Target, st.Seen = nil, 0
+        local eval = F.PokeEvaluate(c, target)
+        if not eval then
+            st.Streak = 0
             return
         end
         if st.Target ~= target then
-            st.Target, st.Seen = target, now
-            return
+            st.Target, st.Streak = target, 1
+        else
+            st.Streak += 1
         end
-        if now - st.Seen < 0.04 or not F.PokeOpportunity(target, cfg.Range) then return end
+        if st.Streak < 2 then return end
+        st.Streak = 0
         pcall(F.FirePoke)
         st.Next = now + 0.35
     end)
+
+    RunService:BindToRenderStep("MystrixPokeChase", Enum.RenderPriority.Input.Value + 12, function(dt)
+        local c = getgenv().MystrixAutoPoke
+        local now = os.clock()
+        local model = st.ChaseModel
+        local char = LocalPlayer.Character
+        local live = c.Enabled and c.Chase and model ~= nil and model.Parent ~= nil and char ~= nil and now - (st.ChaseAt or 0) < 0.15
+        if live then
+            local guard = MystrixHub.GuardState
+            local keeper = MystrixHub.KeeperState
+            if (guard and guard.Controlling) or (keeper and keeper.Controlling) then live = false end
+        end
+        local cm = char and char:FindFirstChildOfClass("ControllerManager")
+        local root = char and char:FindFirstChild("Root")
+        local ball = F.GetBall()
+        if live and not (cm and root and ball) then live = false end
+        if live then
+            local bodyState = char:GetAttribute("BodyState")
+            if bodyState ~= nil and bodyState ~= "Animated" then live = false end
+        end
+        if not live then
+            if st.Controlling and st.Cm and st.Cm.Parent then
+                st.Cm.MovingDirection = Vector3.zero
+            end
+            st.Controlling = false
+            st.Dir = nil
+            return
+        end
+        local bp, bv = F.PokeBallState(ball)
+        local rp = root.Position
+        local aim = bp + Vector3.new(bv.X, 0, bv.Z) * 0.1
+        local dx, dz = aim.X - rp.X, aim.Z - rp.Z
+        local dist = math.sqrt(dx * dx + dz * dz)
+        st.Cm = cm
+        st.Controlling = true
+        if dist < 1.8 then
+            cm.MovingDirection = Vector3.zero
+            return
+        end
+        local want = Vector3.new(dx / dist, 0, dz / dist)
+        st.Dir = st.Dir and st.Dir:Lerp(want, 1 - math.exp(-dt / 0.04)) or want
+        if st.Dir.Magnitude < 0.001 then return end
+        local dir = st.Dir.Unit
+        cm.MovingDirection = dir
+        cm.FacingDirection = dir
+        cm.BaseMoveSpeed = math.max(cm.BaseMoveSpeed, F.SprintBase())
+    end)
+
     MystrixHub.ConnectionController.Insert(st.Conn)
+    MystrixHub.ConnectionController.Insert({ Disconnect = function()
+        MystrixHub.Functions.StopAutoPoke()
+    end })
+    return true
+end
+
+function MystrixHub.Functions.DribbleThreatsEx(char, rp, f, myVel, range)
+    local F = MystrixHub.Functions
+    local team = char:GetAttribute("Team")
+    local serverNow = workspace:GetServerTimeNow()
+    local mod = F.MannequinClientModule()
+    local list = {}
+    for _, model in ipairs(Services.CollectionService:GetTagged("MannequinCharacter")) do
+        if model ~= char and model:IsA("Model") and model:GetAttribute("Team") ~= team and model:GetAttribute("AIGoalie") == nil then
+            local state = model:GetAttribute("BodyState")
+            local r = model:FindFirstChild("Root")
+            if r and r:IsA("BasePart") and (state == nil or state == "Animated") then
+                local rel = r.Position - rp
+                local flat = Vector3.new(rel.X, 0, rel.Z)
+                local d = flat.Magnitude
+                if d > 0.8 and d <= range then
+                    local dir = flat / d
+                    local ahead = f:Dot(dir)
+                    if ahead > -0.15 or d <= 6.5 then
+                        local ov = r.AssemblyLinearVelocity
+                        local vel = Vector3.new(ov.X, 0, ov.Z)
+                        local closing = (myVel - vel):Dot(dir)
+                        local ttc = closing > 1 and math.max(d - 3.2, 0) / closing or math.huge
+                        local ready = true
+                        local plr = Players:GetPlayerFromCharacter(model)
+                        if plr then
+                            local ra = plr:GetAttribute("PokeReadyAt")
+                            if type(ra) == "number" and ra > serverNow + 0.2 then ready = false end
+                        end
+                        local poking = false
+                        if mod then
+                            local ok, anim = pcall(mod.getAnimator, model)
+                            if ok and anim and anim.pokeS and not anim.pokeS.done then poking = true end
+                        end
+                        list[#list + 1] = {
+                            model = model,
+                            d = d,
+                            dir = dir,
+                            ahead = ahead,
+                            side = f.X * dir.Z - f.Z * dir.X,
+                            closing = closing,
+                            ttc = ttc,
+                            ready = ready,
+                            poking = poking,
+                            eff = d - math.max(closing, 0) * 0.25 - (poking and 2 or 0),
+                        }
+                    end
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.eff < b.eff end)
+    for i = #list, 7, -1 do list[i] = nil end
+    return list
+end
+
+function MystrixHub.Functions.DribbleEvadeLateral(desired, threats, range, latSign)
+    local left = Vector3.new(desired.Z, 0, -desired.X)
+    local total, weights, strongest = 0, 0, 0
+    for i = 1, math.min(#threats, 4) do
+        local t = threats[i]
+        if t.d < range and t.ahead > 0.05 then
+            local w = 1 - t.d / range
+            w = w * w * (0.5 + t.ahead * 0.5)
+            if not t.ready then w *= 0.55 end
+            if t.poking then w *= 1.35 end
+            local s = desired.X * t.dir.Z - desired.Z * t.dir.X
+            local lean
+            if math.abs(s) < 0.15 then
+                lean = latSign or (s >= 0 and 1 or -1)
+            else
+                lean = math.clamp(s * 6, -1, 1)
+            end
+            total += lean * w
+            weights += w
+            strongest = math.max(strongest, w)
+        end
+    end
+    if weights <= 0 then return 0, 0, left end
+    return total / weights, strongest, left
+end
+
+function MystrixHub.Functions.DribblePickEx(speed, p, threats, crowd, history)
+    local sideSum = 0
+    for _, t in ipairs(threats) do
+        if t.d <= 14 and t.ahead > -0.3 then
+            sideSum += (t.side >= 0 and 1 or -1) / math.max(t.d, 1)
+        end
+    end
+    if sideSum == 0 then sideSum = p.side end
+    local away = sideSum > 0 and "Left" or "Right"
+    local d, ahead = p.d, p.ahead
+    local list = {}
+    local function add(kind, dir, half, weight)
+        local key = kind .. dir .. (half or "")
+        for i, h in ipairs(history) do
+            if h == key then
+                weight *= (i == 1 and 0.15 or (i == 2 and 0.45 or 0.7))
+            end
+        end
+        if weight > 0 then
+            list[#list + 1] = { kind = kind, dir = dir, half = half, weight = weight }
+        end
+    end
+    if ahead < -0.15 then
+        add("Hold", away, nil, 6)
+        add("Roll", away, "Bottom", 5)
+        add("Flick", away, nil, 3)
+    elseif speed < 8 then
+        add("Flick", away, nil, 5)
+        add("Elastico", away, nil, 3)
+        if ahead > 0.45 then add("Hold", away, nil, 4) end
+        if d < 5 then add("Flick", "Down", nil, 2) end
+    else
+        if d <= 4.2 then
+            add("Roll", away, "Bottom", 6)
+            add("Elastico", away, nil, 5)
+            add("Flick", away, nil, 4)
+            if speed < 22 then add("Flick", "Down", nil, 3) end
+        else
+            add("Elastico", away, nil, ahead > 0.5 and 6 or 4)
+            add("Roll", away, "Bottom", 5)
+            add("Roll", away, "Top", 4)
+            add("Flick", away, nil, ahead < 0.5 and 6 or 3)
+        end
+        if d < 9 and d > 3 and ahead > 0.5 and speed >= 12 and speed <= 38 then
+            add("Rainbow", "Up", nil, (crowd >= 2 and 9 or 7) * (p.poking and 1.6 or 1))
+        end
+        if p.poking and speed < 26 then
+            add("Flick", "Down", nil, 5)
+            add("Roll", away, "Bottom", 4)
+        end
+        if crowd >= 2 and d < 8 then add("Hold", away, nil, 3) end
+        if math.abs(p.side) > 0.7 then add("Roll", away, "Top", 4) end
+    end
+    local sum = 0
+    for _, e in ipairs(list) do sum += e.weight end
+    if sum <= 0 then return nil end
+    local roll = math.random() * sum
+    for _, e in ipairs(list) do
+        roll -= e.weight
+        if roll <= 0 then return { kind = e.kind, dir = e.dir, half = e.half } end
+    end
+    local e = list[#list]
+    return { kind = e.kind, dir = e.dir, half = e.half }
+end
+
+function MystrixHub.Functions.AutoDribbleTick(st, now)
+    local F = MystrixHub.Functions
+    local cfg = getgenv().MystrixAutoDribble
+    st.Threats = nil
+    local char = LocalPlayer.Character
+    if not char or F.MatchPaused(char) then return end
+    local ball = F.GetBall()
+    local id = char:GetAttribute("DribbleId")
+    if not ball or type(id) ~= "number" or ball:GetAttribute("Possessor") ~= id then return end
+    local bodyState = char:GetAttribute("BodyState")
+    if bodyState ~= nil and bodyState ~= "Animated" then return end
+    if MystrixHub.TrickActive or now < (MystrixHub.ShotNext or 0) then return end
+    local root = char:FindFirstChild("Root")
+    if not root then return end
+    local rp = root.Position
+    local shoot = getgenv().MystrixAutoShoot
+    if shoot.Enabled then
+        local goal = F.SilentAimGoal()
+        if goal then
+            local limit = math.min(shoot.Range, 26)
+            local gx, gz = goal.x - rp.X, goal.z - rp.Z
+            if gx * gx + gz * gz <= limit * limit then return end
+        end
+    end
+    local v = root.AssemblyLinearVelocity
+    local myVel = Vector3.new(v.X, 0, v.Z)
+    local speed = myVel.Magnitude
+    local facing = speed > 4 and myVel / speed or root.CFrame.LookVector
+    local f = Vector3.new(facing.X, 0, facing.Z)
+    if f.Magnitude < 0.01 then return end
+    f = f.Unit
+    local threats = F.DribbleThreatsEx(char, rp, f, myVel, cfg.Range + 5)
+    st.Threats = threats
+    st.ThreatAt = os.clock()
+    st.Char = char
+    if now - (st.SkillAt or 0) > 2.5 then st.Combo = 0 end
+    local p = threats[1]
+    if not p or now < st.Next then return end
+    local window = p.ready and 0.55 or 0.38
+    local reachD = p.ready and 6 or 4.2
+    if not (p.poking or p.ttc <= window or p.d <= reachD) then return end
+    if p.ahead < -0.15 and p.d > 5 and not p.poking then return end
+    local crowd = 0
+    for _, t in ipairs(threats) do
+        if t.d <= 14 then crowd += 1 end
+    end
+    local gesture = F.DribblePickEx(speed, p, threats, crowd, st.History)
+    local rainbow = gesture and gesture.kind == "Rainbow"
+    local success = F.TrySkill(st, gesture, speed, now, rainbow and 1.1 or 0.65)
+    if success then
+        table.insert(st.History, 1, gesture.kind .. gesture.dir .. (gesture.half or ""))
+        for i = #st.History, 4, -1 do st.History[i] = nil end
+        st.Combo = math.min((st.Combo or 0) + 1, 3)
+        st.SkillAt = now
+        st.Next = now + (rainbow and 1.2 or (0.45 + 0.1 * st.Combo))
+    else
+        st.Next = now + 0.1
+    end
+end
+
+function MystrixHub.Functions.StartAutoDribble()
+    local F = MystrixHub.Functions
+    F.StopAutoDribble()
+    local cfg = getgenv().MystrixAutoDribble
+    if cfg.Evade == nil then cfg.Evade = true end
+    if cfg.EvadeStrength == nil then cfg.EvadeStrength = 0.8 end
+    local st = { Acc = 0, Next = 0, Combo = 0, History = {}, EvW = 0 }
+    MystrixHub.AutoDribble = st
+    st.Conn = RunService.Heartbeat:Connect(function(dt)
+        st.Acc += dt
+        if st.Acc < 0.04 then return end
+        st.Acc = 0
+        if not getgenv().MystrixAutoDribble.Enabled then
+            st.Threats = nil
+            return
+        end
+        local now = os.clock()
+        local ok = pcall(F.AutoDribbleTick, st, now)
+        if not ok then
+            st.Threats = nil
+            st.Next = now + 0.5
+        end
+    end)
+    RunService:BindToRenderStep("MystrixDribbleEvade", Enum.RenderPriority.Input.Value + 7, function(dt)
+        local c = getgenv().MystrixAutoDribble
+        local now = os.clock()
+        local char = LocalPlayer.Character
+        local threats = st.Threats
+        local live = c.Enabled and c.Evade and threats ~= nil and #threats > 0 and char ~= nil and char == st.Char
+            and now - (st.ThreatAt or 0) <= 0.25 and not MystrixHub.TrickActive
+            and now >= (MystrixHub.SkillUntil or 0) and now >= (MystrixHub.ShotNext or 0)
+        local cm = char and char:FindFirstChildOfClass("ControllerManager")
+        local desired, mag
+        if live and cm then
+            local md = cm.MovingDirection
+            local flat = Vector3.new(md.X, 0, md.Z)
+            mag = flat.Magnitude
+            if mag >= 0.1 then desired = flat / mag end
+        end
+        local lat, strongest, left = 0, 0, nil
+        if desired then
+            lat, strongest, left = F.DribbleEvadeLateral(desired, threats, c.Range + 2, st.LatSign)
+            if strongest > 0 then
+                local sign = lat >= 0 and 1 or -1
+                if st.LatSign and sign ~= st.LatSign and now - (st.LatAt or 0) < 0.45 then
+                    lat = st.LatSign * math.abs(lat)
+                else
+                    st.LatSign = sign
+                    st.LatAt = now
+                end
+            end
+        end
+        local target = (desired and strongest > 0) and 1 or 0
+        st.EvW += (target - st.EvW) * (1 - math.exp(-dt / (target > st.EvW and 0.05 or 0.14)))
+        if not desired or st.EvW < 0.02 then return end
+        local power = math.clamp(strongest * 1.6 * (c.EvadeStrength or 0.8), 0, 1.2)
+        local out = desired + left * lat * power
+        if out.Magnitude < 0.001 then return end
+        local blended = desired:Lerp(out.Unit, st.EvW)
+        if blended.Magnitude < 0.001 then return end
+        cm.MovingDirection = blended.Unit * mag
+    end)
+    MystrixHub.ConnectionController.Insert(st.Conn)
+    MystrixHub.ConnectionController.Insert({ Disconnect = function()
+        MystrixHub.Functions.StopAutoDribble()
+    end })
     return true
 end
 
@@ -1237,138 +1760,6 @@ function MystrixHub.Functions.StopAutoDribble()
     end
 end
 
-function MystrixHub.Functions.AutoDribbleTick(st, now)
-    local F = MystrixHub.Functions
-    local cfg = getgenv().MystrixAutoDribble
-    st.Threats = nil
-    local char = LocalPlayer.Character
-    if not char or F.MatchPaused(char) then return end
-    local ball = F.GetBall()
-    local id = char:GetAttribute("DribbleId")
-    if not ball or type(id) ~= "number" or ball:GetAttribute("Possessor") ~= id then return end
-    local bodyState = char:GetAttribute("BodyState")
-    if bodyState ~= nil and bodyState ~= "Animated" then return end
-    if MystrixHub.TrickActive or now < (MystrixHub.ShotNext or 0) then return end
-    local root = char:FindFirstChild("Root")
-    if not root then return end
-    local rp = root.Position
-    local shoot = getgenv().MystrixAutoShoot
-    if shoot.Enabled then
-        local goal = F.SilentAimGoal()
-        if goal then
-            local limit = math.min(shoot.Range, 26)
-            local gx, gz = goal.x - rp.X, goal.z - rp.Z
-            if gx * gx + gz * gz <= limit * limit then return end
-        end
-    end
-    local v = root.AssemblyLinearVelocity
-    local myVel = Vector3.new(v.X, 0, v.Z)
-    local speed = myVel.Magnitude
-    local facing = speed > 4 and myVel / speed or root.CFrame.LookVector
-    local f = Vector3.new(facing.X, 0, facing.Z)
-    if f.Magnitude < 0.01 then return end
-    f = f.Unit
-    local threats = F.DribbleThreats(char, rp, f, myVel, cfg.Range + 4)
-    st.Threats = threats
-    st.ThreatAt = os.clock()
-    st.Char = char
-    if now - (st.SkillAt or 0) > 2 then st.Combo = 0 end
-    local p = threats[1]
-    if not p then return end
-    if now < st.Next then return end
-    local urgent = p.ttc <= 0.6 or p.d <= 7
-    if not urgent then return end
-    if not p.ready and p.d > 3.5 then return end
-    if p.ahead < -0.15 and p.d > 5 then return end
-    local crowd = 0
-    for _, t in ipairs(threats) do
-        if t.d <= 14 then crowd += 1 end
-    end
-    local gesture = F.DribblePick(speed, p, threats, crowd, st.Last)
-    local rainbow = gesture and gesture.kind == "Rainbow"
-    local success = F.TrySkill(st, gesture, speed, now, rainbow and 1.1 or 0.7)
-    if success then
-        st.Combo = math.min((st.Combo or 0) + 1, 3)
-        st.SkillAt = now
-        st.Next = now + (rainbow and 1.2 or (0.6 + 0.08 * st.Combo))
-    else
-        st.Next = now + 0.12
-    end
-end
-
-function MystrixHub.Functions.StartAutoDribble()
-    local F = MystrixHub.Functions
-    F.StopAutoDribble()
-    local cfg = getgenv().MystrixAutoDribble
-    if cfg.Evade == nil then cfg.Evade = true end
-    if cfg.EvadeStrength == nil then cfg.EvadeStrength = 0.8 end
-    local st = { Acc = 0, Next = 0, Combo = 0 }
-    MystrixHub.AutoDribble = st
-    st.Conn = RunService.Heartbeat:Connect(function(dt)
-        st.Acc += dt
-        if st.Acc < 0.05 then return end
-        st.Acc = 0
-        if not getgenv().MystrixAutoDribble.Enabled then
-            st.Threats = nil
-            return
-        end
-        local now = os.clock()
-        local ok = pcall(F.AutoDribbleTick, st, now)
-        if not ok then
-            st.Threats = nil
-            st.Next = now + 0.5
-        end
-    end)
-    RunService:BindToRenderStep("MystrixDribbleEvade", Enum.RenderPriority.Input.Value + 7, function()
-        local c = getgenv().MystrixAutoDribble
-        if not (c.Enabled and c.Evade) then return end
-        local threats = st.Threats
-        local now = os.clock()
-        if not threats or #threats == 0 or now - (st.ThreatAt or 0) > 0.25 then return end
-        local char = LocalPlayer.Character
-        if not char or char ~= st.Char then return end
-        if MystrixHub.TrickActive or now < (MystrixHub.SkillUntil or 0) or now < (MystrixHub.ShotNext or 0) then return end
-        local cm = char:FindFirstChildOfClass("ControllerManager")
-        if not cm then return end
-        local md = cm.MovingDirection
-        local flat = Vector3.new(md.X, 0, md.Z)
-        local mag = flat.Magnitude
-        if mag < 0.1 then return end
-        local desired = flat / mag
-        local left = Vector3.new(desired.Z, 0, -desired.X)
-        local range = c.Range + 2
-        local vote, strongest = 0, 0
-        for i = 1, math.min(#threats, 3) do
-            local t = threats[i]
-            if t.ahead > 0.1 and t.d < range then
-                local w = 1 - t.d / range
-                if not t.ready then w *= 0.5 end
-                local s = desired.X * t.dir.Z - desired.Z * t.dir.X
-                vote += (s >= 0 and 1 or -1) * w
-                strongest = math.max(strongest, w * t.ahead)
-            end
-        end
-        if strongest <= 0 then return end
-        local want = vote >= 0 and 1 or -1
-        local sign = want
-        if st.LatSign and want ~= st.LatSign and now - (st.LatAt or 0) < 0.5 then
-            sign = st.LatSign
-        else
-            st.LatSign = want
-            st.LatAt = now
-        end
-        local strength = math.clamp(strongest * 1.6 * (c.EvadeStrength or 0.8), 0, 1.2)
-        local out = desired + left * sign * strength
-        if out.Magnitude < 0.001 then return end
-        cm.MovingDirection = out.Unit * mag
-    end)
-    MystrixHub.ConnectionController.Insert(st.Conn)
-    MystrixHub.ConnectionController.Insert({ Disconnect = function()
-        MystrixHub.Functions.StopAutoDribble()
-    end })
-    return true
-end
-
 function MystrixHub.Functions.BallPastLine(ball)
     local H = MystrixHub
     local now = os.clock()
@@ -2023,13 +2414,22 @@ end
 
 function MystrixHub.Functions.KeeperDive(char, kind, vec)
     local F = MystrixHub.Functions
-    local mod = F.MannequinClientModule()
-    if not mod then return false end
-    if char:GetAttribute("BodyState") ~= "Animated" then return false end
-    if mod.keeperReady and not mod.keeperReady() then return false end
+    if not F.KeeperCanDive(char) then return false end
     if kind == "Jump" then
-        if not mod.keeperJump then return false end
-        return pcall(mod.keeperJump)
+        local mod = F.MannequinClientModule()
+        if mod and type(mod.keeperReady) == "function" and type(mod.keeperJump) == "function" then
+            local okR, ready = pcall(mod.keeperReady)
+            if okR and ready then
+                local okJ = pcall(mod.keeperJump)
+                return okJ
+            end
+        end
+        local env = F.KeeperDiveEnv()
+        if env then
+            local okF = pcall(env.Remote.FireServer, env.Remote, "Jump", nil)
+            return okF
+        end
+        return false
     end
     local ok, res = pcall(F.KeeperDiveDirect, char, kind, vec)
     return ok and res == true
@@ -2279,15 +2679,15 @@ function MystrixHub.Functions.KeeperDecide(plan, root, cm, now)
     local goal = plan.goal
     local rp = root.Position
     local rem = plan.at + hit.t - now
-    if rem < -0.08 or rem > 1.6 or plan.speed < cfg.MinShotSpeed then return nil end
+    if rem < -0.08 or rem > 2.4 or plan.speed < cfg.MinShotSpeed then return nil end
     local lat = hit.pos.Z - rp.Z
     local alat = math.abs(lat)
     local hy = hit.pos.Y - goal.ground
     local long = math.clamp(((plan.dist or 0) - 30) / 60, 0, 1) * cfg.LongAggr
     local torso = B.Enabled and B.Torso or 0
     local armPad = B.Enabled and B.Arm or 0
-    local standReach = cfg.StandReach + 1.2 + torso + armPad * 0.5
-    local standH = 5.2 + torso
+    local standReach = cfg.StandReach + 1.2
+    local standH = 5.2
     local gc = cm and cm:FindFirstChild("GroundController")
     local accelT = math.clamp(gc and gc.AccelerationTime or cfg.RunAccel, 0.12, 0.5)
     local top = F.SprintBase() * math.max(getgenv().MystrixSprint.Boost or 1, 1)
@@ -2360,6 +2760,21 @@ function MystrixHub.Functions.KeeperPlan(char, root, ball, goal)
         local depth = near + near * 1.2 * t
         local z = math.clamp(uz * depth / along, -limit, limit)
         return Vector3.new(goal.x + inward.X * depth, rp.Y, gz + z)
+    end
+
+    if cfg.Preview ~= false and possessor ~= id then
+        local shot = F.FlashActive(char)
+        if shot then
+            local live = false
+            if F.SilentAimModules() then
+                local fs = getgenv().MystrixSilentAim.BallView.freeSim()
+                live = fs ~= nil and fs.vel.Magnitude > 12 and now > shot.at - 0.05
+            end
+            if not live then
+                local flashPlan = F.KeeperFlashPlan(shot, char, root, goal)
+                if flashPlan then return flashPlan end
+            end
+        end
     end
 
     if type(possessor) == "number" and possessor ~= 0 then
@@ -2519,7 +2934,9 @@ function MystrixHub.Functions.StartKeeper()
     if not F.SilentAimModules() then return false end
     F.KeeperDiveEnv()
     F.KeeperDivesModule()
+    task.spawn(F.InstallShotFlash)
     local cfg = getgenv().MystrixKeeper
+    if cfg.Preview == nil then cfg.Preview = true end
     local st = {
         Acc = 1,
         Plan = nil,
@@ -2642,6 +3059,12 @@ function MystrixHub.Functions.StartKeeper()
             st.Dir = Vector3.zero
             cm.MovingDirection = Vector3.zero
         end
+        if F.KeeperLocked() then
+            local gc = cm:FindFirstChild("GroundController")
+            if gc and gc.AccelerationTime > 0.18 then
+                gc.AccelerationTime = 0.18
+            end
+        end
         local look = plan.look
         if look then
             local fx, fz = look.X - rp.X, look.Z - rp.Z
@@ -2667,7 +3090,7 @@ function MystrixHub.Functions.StartKeeper()
 
         if cfg.Dive and (kind == "save" or kind == "claim") and now >= st.DiveNext and char:GetAttribute("Role") == "Goalkeeper" then
             local ballFlat = Vector3.new(plan.from.X - rp.X, 0, plan.from.Z - rp.Z).Magnitude
-            if ballFlat <= (cfg.CommitRange or 45) * (1 + (cfg.LongAggr or 0) * 0.3) then
+            if plan.flash or ballFlat <= (cfg.CommitRange or 45) * (1 + (cfg.LongAggr or 0) * 0.3) then
                 local diveKind, rem, fireAt, lat, vec = F.KeeperDecide(plan, root, cm, now)
                 if diveKind and rem <= fireAt and rem >= -0.1 then
                     if F.KeeperDive(char, diveKind, vec) then
@@ -2693,7 +3116,7 @@ function MystrixHub.Functions.StartKeeper()
         end
     end
 
-    RunService:BindToRenderStep("MystrixKeeper", Enum.RenderPriority.Input.Value + 12, function(dt)
+    RunService:BindToRenderStep("MystrixKeeper", Enum.RenderPriority.Input.Value + 2, function(dt)
         if not cfg.Enabled then
             release()
             return
@@ -3366,26 +3789,33 @@ end
 function MystrixHub.Functions.AutoTick(st)
     local F = MystrixHub.Functions
     local now = os.clock()
+
     if st.Phase then
         F.AutoStep(st, now)
         return
     end
+
     local S = getgenv().MystrixAutoShoot
     local T = getgenv().MystrixAutoTricks
     if not (S.Enabled or T.Enabled) then return end
     if now < st.Next or now < (MystrixHub.ShotNext or 0) then return end
+
     local char, root, ball, goal = F.TrickReady()
-    if not char then
-        F.Debug("not ready: no match body, ball or goal")
+    if not char then return end
+    if not F.SilentAimModules() then return end
+
+    local verifiedGoal, goalDist = F.CallPassGoal(root.Position.X, root.Position.Z)
+    if not verifiedGoal then return end
+    goal = verifiedGoal
+
+    local CP = getgenv().MystrixCallPass
+    if CP.Enabled and goalDist > math.max(CP.GoalRange or 25, 0) then
         return
     end
-    if not F.SilentAimModules() then
-        F.Debug("kick modules missing")
-        return
-    end
-    local goalDist = Vector3.new(goal.x - root.Position.X, 0, goal.z - root.Position.Z).Magnitude
+
     local id = char:GetAttribute("DribbleId")
     local possessor = ball:GetAttribute("Possessor")
+
     if type(possessor) == "number" and possessor ~= 0 then
         if possessor ~= id then return end
         if T.Enabled and F.AutoSkill(st, char, root, goalDist, now) then return end
@@ -4006,117 +4436,326 @@ end
 
 function MystrixHub.Functions.ShotGate(from)
     local F = MystrixHub.Functions
-    if F.CallPassFor(from.X, from.Z) then return nil end
-    local goal = F.SilentAimGoal()
-    if not goal then return nil end
-    if (from.X - goal.x) * goal.out >= 0 then return nil end
-    local dx, dz = goal.x - from.X, goal.z - from.Z
-    local dist = math.sqrt(dx * dx + dz * dz)
-    if dist < 1.5 then return nil end
+    local cfg = getgenv().MystrixCallPass
+    local goal, distance = F.CallPassGoal(from.X, from.Z)
+    if not goal or distance < 1.5 then return nil end
+
+    if cfg.Enabled and distance > math.max(cfg.GoalRange or 25, 0) then
+        return nil
+    end
+
     local range = SilentAimState.Range or 300
-    if range < 300 and dist > range then return nil end
+    if range < 300 and distance > range then return nil end
     return goal
 end
 
 getgenv().MystrixCallPass = getgenv().MystrixCallPass or { Enabled = false, Offside = true, GoalRange = 25 }
 
-function MystrixHub.Functions.CallPassTarget()
+function MystrixHub.Functions.CallPassGoal(x, z)
     local F = MystrixHub.Functions
-    local cfg = getgenv().MystrixCallPass
-    local now = os.clock()
     local char = LocalPlayer.Character
-    local cache = MystrixHub.CallPassCache
-    if cache and cache.Char == char and now - cache.At < 0.08 then
-        return cache.Root
+    local team = char and char:GetAttribute("Team")
+    if team ~= "Blue" and team ~= "Red" then return nil end
+    if not F.SilentAimModules() then return nil end
+
+    local rules = getgenv().MystrixSilentAim.KeeperRules
+    if not rules then return nil end
+
+    local ok, side = pcall(rules.ownSide, team)
+    if not ok or (side ~= 1 and side ~= -1) then return nil end
+
+    local goal = F.SilentAimGoalCompute()
+    if not goal or goal.team ~= team or goal.out ~= -side then return nil end
+    if (x - goal.x) * goal.out >= 0 then return nil end
+
+    local dx, dz = goal.x - x, goal.z - z
+    return goal, math.sqrt(dx * dx + dz * dz)
+end
+
+function MystrixHub.Functions.CallPassPoint(root, x, z)
+    if not root or not root:IsDescendantOf(workspace) then return nil end
+    local pos = root.Position
+    local velocity = root.AssemblyLinearVelocity
+    local flatVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+    if flatVelocity.Magnitude > 40 then
+        flatVelocity = flatVelocity.Unit * 40
     end
+    local distance = Vector3.new(pos.X - x, 0, pos.Z - z).Magnitude
+    local lead = math.clamp(distance / 100, 0.08, 0.45)
+    return pos + flatVelocity * lead
+end
+
+function MystrixHub.Functions.StopCallPass()
+    local H = MystrixHub
+    local state = H.CallPassRunner
+    H.CallPassRunner = nil
+    H.CallPassLock = nil
+    H.CallPassCache = nil
+
+    if state then
+        if state.Connection then
+            state.Connection:Disconnect()
+        end
+        if state.Binding then
+            pcall(function() state.Binding:Fire(false) end)
+        end
+    end
+
+    local view = H.TrickView
+    if view and view.Mode == "pass" then
+        view.Active = false
+        local camera = workspace.CurrentCamera
+        if camera and view.Saved then
+            camera.CFrame = view.Saved
+        end
+        view.Saved = nil
+    end
+end
+
+function MystrixHub.Functions.StartCallPass()
+    local H = MystrixHub
+    local F = H.Functions
+    F.StopCallPass()
+
+    local state = { Next = 0, Acc = 0 }
+    H.CallPassRunner = state
+
+    state.Connection = RunService.Heartbeat:Connect(function(dt)
+        if getgenv().MystrixHub ~= H then
+            F.StopCallPass()
+            return
+        end
+
+        local now = os.clock()
+
+        if state.Binding and now >= state.ReleaseAt then
+            local binding = state.Binding
+            state.Binding = nil
+            pcall(function() binding:Fire(false) end)
+        end
+
+        state.Acc += dt
+        if state.Acc < 0.1 then return end
+        state.Acc = 0
+
+        local cfg = getgenv().MystrixCallPass
+        if not cfg.Enabled or state.Binding then return end
+        if now < state.Next or now < (H.ShotNext or 0) then return end
+        if H.TrickActive or (H.Auto and H.Auto.Phase) then return end
+
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("Root")
+        if not root or F.MatchPaused(char) then return end
+
+        local bodyState = char:GetAttribute("BodyState")
+        if bodyState ~= nil and bodyState ~= "Animated" then return end
+
+        local ball = F.GetBall()
+        local id = char:GetAttribute("DribbleId")
+        if not ball or type(id) ~= "number" or id == 0 then return end
+        if ball:GetAttribute("Possessor") ~= id then return end
+
+        local receiver = F.CallPassFor(ball.Position.X, ball.Position.Z)
+        if not receiver then return end
+
+        local point = F.CallPassPoint(receiver, ball.Position.X, ball.Position.Z)
+        if not point then return end
+
+        local binding = F.TrickBinding("KickLead")
+        if not binding then
+            state.Next = now + 1
+            return
+        end
+
+        H.CallPassLock = {
+            Char = char,
+            Team = char:GetAttribute("Team"),
+            Root = receiver,
+            Until = now + 1.25,
+        }
+
+        F.TrickViewSet("pass", point, 0.9)
+        state.Binding = binding
+        state.ReleaseAt = now + 0.12
+        state.Next = now + 1.5
+        H.ShotNext = now + 1.5
+
+        local ok = pcall(function() binding:Fire(true) end)
+        if not ok then
+            pcall(function() binding:Fire(false) end)
+            state.Binding = nil
+            H.CallPassLock = nil
+            if H.TrickView and H.TrickView.Mode == "pass" then
+                H.TrickView.Active = false
+            end
+        end
+    end)
+
+    H.ConnectionController.Insert({
+        Disconnect = function()
+            F.StopCallPass()
+        end,
+    })
+
+    return true
+end
+
+function MystrixHub.Functions.CallPassTarget()
+    local H = MystrixHub
+    local F = H.Functions
+    local cfg = getgenv().MystrixCallPass
+    if not cfg.Enabled then return nil end
+
+    local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("Root")
     local team = char and char:GetAttribute("Team")
-    local best
-    if root and type(team) == "string" then
-        local goal = F.SilentAimGoal()
-        local ball = F.GetBall()
-        local line
-        if cfg.Offside and goal then
-            local ballPos = ball and ball.Position or root.Position
-            local top1, top2 = -math.huge, -math.huge
-            for _, e in ipairs(F.MannequinSnapshot()) do
-                if e.model ~= char and type(e.team) == "string" and e.team ~= team then
-                    local p = e.pos.X * goal.out
-                    if p > top1 then
-                        top2 = top1
-                        top1 = p
-                    elseif p > top2 then
-                        top2 = p
-                    end
+    if not root or (team ~= "Blue" and team ~= "Red") then return nil end
+
+    local goal = F.CallPassGoal(root.Position.X, root.Position.Z)
+    if not goal then return nil end
+
+    local now = os.clock()
+    local ball = F.GetBall()
+    local origin = ball and ball.Position or root.Position
+    local models = Services.CollectionService:GetTagged("MannequinCharacter")
+    local line
+    local midfield
+
+    if cfg.Offside then
+        local rules = getgenv().MystrixSilentAim.KeeperRules
+        local ok, area = pcall(rules.area, team)
+        if not ok or not area or not area.centre then return nil end
+        midfield = area.centre.X
+
+        local first, second = -math.huge, -math.huge
+        for _, model in ipairs(models) do
+            local otherTeam = model:GetAttribute("Team")
+            local otherRoot = model:FindFirstChild("Root")
+            if model:IsDescendantOf(workspace)
+                and otherRoot
+                and otherRoot:IsA("BasePart")
+                and (otherTeam == "Blue" or otherTeam == "Red")
+                and otherTeam ~= team then
+                local progress = otherRoot.Position.X * goal.out
+                if progress > first then
+                    second, first = first, progress
+                elseif progress > second then
+                    second = progress
                 end
             end
-            line = math.max(top2, ballPos.X * goal.out) + 0.5
         end
-        local look = root.CFrame.LookVector
-        local face = Vector3.new(look.X, 0, look.Z)
-        face = face.Magnitude > 0.01 and face.Unit or Vector3.new(0, 0, -1)
-        local bestScore = math.huge
-        for _, model in ipairs(Services.CollectionService:GetTagged("MannequinCharacter")) do
-            if model ~= char and model:IsA("Model") and model:GetAttribute("Team") == team then
-                local call = model:GetAttribute("Call")
-                local r = model:FindFirstChild("Root")
-                local state = model:GetAttribute("BodyState")
-                if type(call) == "number" and call ~= 0 and r and r:IsA("BasePart") and (state == nil or state == "Animated") then
-                    local offside = line and goal and r.Position.X * goal.out > line
-                    if not offside then
-                        local diff = r.Position - root.Position
-                        local flat = Vector3.new(diff.X, 0, diff.Z)
-                        local d = flat.Magnitude
-                        if d >= 3 then
-                            local angle = math.acos(math.clamp(face:Dot(flat.Unit), -1, 1))
-                            local score = angle * 12 + d * 0.08
-                            if score < bestScore then
-                                bestScore = score
-                                best = r
-                            end
-                        end
-                    end
-                end
+        line = math.max(second, origin.X * goal.out)
+    end
+
+    local function valid(receiver)
+        if not receiver or not receiver:IsA("BasePart") then return false end
+        local model = receiver.Parent
+        if not model or model == char or not model:IsDescendantOf(workspace) then
+            return false
+        end
+        if model:GetAttribute("Team") ~= team then return false end
+
+        local bodyState = model:GetAttribute("BodyState")
+        if bodyState ~= nil and bodyState ~= "Animated" then return false end
+
+        local pos = receiver.Position
+        local distance = Vector3.new(pos.X - origin.X, 0, pos.Z - origin.Z).Magnitude
+        if distance < 3 or distance > 260 then return false end
+
+        if line and (pos.X - midfield) * goal.out > 0
+            and pos.X * goal.out > line then
+            return false
+        end
+
+        return true
+    end
+
+    local lock = H.CallPassLock
+    if lock and lock.Char == char and lock.Team == team
+        and now < lock.Until and valid(lock.Root) then
+        return lock.Root
+    end
+    H.CallPassLock = nil
+
+    local best
+    local bestScore = math.huge
+    local look = root.CFrame.LookVector
+    local face = Vector3.new(look.X, 0, look.Z)
+    face = face.Magnitude > 0.001 and face.Unit or Vector3.new(goal.out, 0, 0)
+
+    for _, model in ipairs(models) do
+        local call = model:GetAttribute("Call")
+        local receiver = model:FindFirstChild("Root")
+        if type(call) == "number" and call ~= 0 and valid(receiver) then
+            local delta = receiver.Position - origin
+            local flat = Vector3.new(delta.X, 0, delta.Z)
+            local angle = math.acos(math.clamp(face:Dot(flat.Unit), -1, 1))
+            local score = angle * 12 + flat.Magnitude * 0.08
+            if score < bestScore then
+                bestScore = score
+                best = receiver
             end
         end
     end
-    MystrixHub.CallPassCache = { At = now, Char = char, Root = best }
+
+    if best then
+        H.CallPassLock = {
+            Char = char,
+            Team = team,
+            Root = best,
+            Until = now + 0.8,
+        }
+    end
+
     return best
 end
 
 function MystrixHub.Functions.CallPassFor(x, z)
-    local F = MystrixHub.Functions
     local cfg = getgenv().MystrixCallPass
     if not cfg.Enabled then return nil end
-    local r = F.CallPassTarget()
-    if not (r and r.Parent) then return nil end
-    local goal = F.SilentAimGoal()
-    if goal then
-        local gx, gz = goal.x - x, goal.z - z
-        if gx * gx + gz * gz <= cfg.GoalRange * cfg.GoalRange then return nil end
+
+    local goal, distance = MystrixHub.Functions.CallPassGoal(x, z)
+    if not goal then return nil end
+
+    if distance <= math.max(cfg.GoalRange or 25, 0) then
+        MystrixHub.CallPassLock = nil
+        return nil
     end
-    return r
+
+    return MystrixHub.Functions.CallPassTarget()
 end
 
 function MystrixHub.Functions.CallPassDir(x, z)
-    local r = MystrixHub.Functions.CallPassFor(x, z)
-    if not r then return nil end
-    local v = r.AssemblyLinearVelocity
-    local dx = r.Position.X + v.X * 0.5 - x
-    local dz = r.Position.Z + v.Z * 0.5 - z
-    local m = math.sqrt(dx * dx + dz * dz)
-    if m < 1.5 then return nil end
-    return Vector3.new(dx / m, 0, dz / m)
+    local F = MystrixHub.Functions
+    local receiver = F.CallPassFor(x, z)
+    if not receiver then return nil end
+
+    local point = F.CallPassPoint(receiver, x, z)
+    if not point then return nil end
+
+    local direction = Vector3.new(point.X - x, 0, point.Z - z)
+    if direction.Magnitude < 1.5 then return nil end
+    return direction.Unit
 end
 
 function MystrixHub.Functions.KickAimDir(x, z, intent)
     local F = MystrixHub.Functions
-    local dir = F.CallPassDir(x, z)
-    if dir then return dir end
+    local cfg = getgenv().MystrixCallPass
+
+    if cfg.Enabled then
+        local goal, distance = F.CallPassGoal(x, z)
+        if not goal then return nil end
+        if distance > math.max(cfg.GoalRange or 25, 0) then
+            return F.CallPassDir(x, z)
+        end
+    end
+
     local state = getgenv().MystrixSilentAim
-    if state.Enabled and state.OnlyGoalShots ~= true and (intent == "Shoot" or intent == "Lob") then
+    if state.Enabled and state.OnlyGoalShots ~= true
+        and (intent == "Shoot" or intent == "Lob") then
         return F.KickGoalDir(x, z)
     end
+
     return nil
 end
 
@@ -4309,6 +4948,181 @@ function MystrixHub.Functions.ShotFly(env, gy, from, vel, spin, limitT, bx, bz, 
     return nil, t, blocked, framed
 end
 
+function MystrixHub.Functions.InstallShotFlash()
+    local H = MystrixHub
+    if H.FlashInstalled then return true end
+    H.FlashInstalled = true
+    local ok, remote, cancelRemote = pcall(function()
+        local shared = Services.ReplicatedStorage:FindFirstChild("Shared")
+        local netModule = shared and shared:FindFirstChild("Net")
+        if not netModule then return nil end
+        local Net = require(netModule)
+        local flash = Net:RemoteEvent("ShotFlash")
+        local cancel
+        local gameFolder = shared:FindFirstChild("Game")
+        local kickModule = gameFolder and gameFolder:FindFirstChild("Kick")
+        if kickModule then
+            local rules = require(kickModule).Rules
+            if type(rules) == "table" and type(rules.REMOTE_CANCEL_RELAY) == "string" then
+                cancel = Net:RemoteEvent(rules.REMOTE_CANCEL_RELAY)
+            end
+        end
+        return flash, cancel
+    end)
+    if not ok or not remote then
+        H.FlashInstalled = false
+        return false
+    end
+    local conns = {}
+    local function finite(v)
+        return v.X == v.X and v.Y == v.Y and v.Z == v.Z
+            and math.abs(v.X) < 100000 and math.abs(v.Y) < 100000 and math.abs(v.Z) < 100000
+    end
+    local okA, connA = pcall(function()
+        return remote.OnClientEvent:Connect(function(id, key, from, vel, spin, strikeTime, extra, shooter)
+            if from == "cancel" then
+                local cur = H.FlashShot
+                if cur and cur.id == id and cur.key == key then
+                    H.FlashShot = nil
+                end
+                return
+            end
+            if typeof(from) ~= "Vector3" or typeof(vel) ~= "Vector3" or typeof(spin) ~= "Vector3" or type(strikeTime) ~= "number" then return end
+            if not (finite(from) and finite(vel) and finite(spin)) then return end
+            local late = 0
+            if type(shooter) == "number" then
+                local view = getgenv().MystrixSilentAim.BallView
+                if view and type(view.lateFor) == "function" then
+                    local okL, value = pcall(view.lateFor, shooter)
+                    if okL and type(value) == "number" then late = value end
+                end
+            end
+            local untilStrike = strikeTime + (type(extra) == "number" and extra or 0) + late - workspace:GetServerTimeNow()
+            if untilStrike < -0.3 or untilStrike > 4 then return end
+            H.FlashShot = {
+                id = id,
+                key = key,
+                from = from,
+                vel = vel,
+                spin = spin,
+                shooter = shooter,
+                at = os.clock() + untilStrike,
+                born = os.clock(),
+            }
+        end)
+    end)
+    if okA and connA then conns[#conns + 1] = connA end
+    if cancelRemote then
+        local okB, connB = pcall(function()
+            return cancelRemote.OnClientEvent:Connect(function(player, key)
+                local cur = H.FlashShot
+                if cur and typeof(player) == "Instance" and player:IsA("Player") and player.UserId == cur.id and key == cur.key then
+                    H.FlashShot = nil
+                end
+            end)
+        end)
+        if okB and connB then conns[#conns + 1] = connB end
+    end
+    H.ConnectionController.Insert({ Disconnect = function()
+        for _, c in ipairs(conns) do
+            pcall(function() c:Disconnect() end)
+        end
+        H.FlashInstalled = false
+        H.FlashShot = nil
+    end })
+    return true
+end
+
+function MystrixHub.Functions.FlashActive(char)
+    local H = MystrixHub
+    local shot = H.FlashShot
+    if not shot then return nil end
+    if os.clock() - shot.at > 1.4 then
+        H.FlashShot = nil
+        return nil
+    end
+    if char then
+        local ok, plr = pcall(Players.GetPlayerByUserId, Players, shot.id)
+        local theirs = ok and plr and plr.Character and plr.Character:GetAttribute("Team")
+        if theirs and theirs == char:GetAttribute("Team") then return nil end
+    end
+    return shot
+end
+
+function MystrixHub.Functions.KeeperFlashPlan(shot, char, root, goal)
+    local F = MystrixHub.Functions
+    local cfg = getgenv().MystrixKeeper
+    if not F.SilentAimModules() then return nil end
+    local SA = getgenv().MystrixSilentAim
+    local ball = F.GetBall()
+    if not ball then return nil end
+    local pred = shot.pred
+    if pred and pred.goalX ~= goal.x then
+        pred = nil
+    end
+    if not pred then
+        local params = SA.Flight.params(ball)
+        local gy = SA.BallView.groundBallY(shot.from)
+        local list = F.KeeperPredict(params, shot.from, shot.vel, shot.spin, gy, 3.4)
+        local kd = math.max(cfg.Depth * 1.3, 2)
+        local first, cross = F.KeeperCatchPoint(list, shot.from, goal, kd, cfg)
+        pred = { list = list, first = first, cross = cross, speed = shot.vel.Magnitude, goalX = goal.x }
+        shot.pred = pred
+    end
+    local cross = pred.cross
+    if not cross then return nil end
+    local lat = math.abs(cross.pos.Z - goal.z)
+    local hy = cross.pos.Y - goal.ground
+    if lat > goal.half + 1.5 or hy > (goal.top - goal.ground) + 1.0 or hy < -0.5 then return nil end
+    local hit = pred.first or cross
+    local hd = (goal.x - hit.pos.X) * goal.side
+    local rp = root.Position
+    local tx = goal.x + goal.inward.X * math.clamp(hd, 1.2, 14)
+    local tz = math.clamp(hit.pos.Z, goal.z - (goal.half - 1), goal.z + (goal.half - 1))
+    local lag = 0
+    pcall(function() lag = LocalPlayer:GetNetworkPing() end)
+    lag = math.clamp(lag, 0, 0.25)
+    return {
+        kind = "save",
+        flash = true,
+        look = shot.from,
+        path = pred.list,
+        from = shot.from,
+        at = shot.at,
+        side = goal.side,
+        lag = lag,
+        cross = cross,
+        hit = hit,
+        goal = goal,
+        speed = pred.speed,
+        dist = (goal.x - shot.from.X) * goal.side,
+        alert = true,
+        target = Vector3.new(tx, rp.Y, tz),
+    }
+end
+
+function MystrixHub.Functions.KeeperLocked()
+    local cam = MystrixHub.Functions.ClientModule("GameCamera")
+    if cam and type(cam.isLocked) == "function" then
+        local ok, value = pcall(cam.isLocked)
+        return ok and value == true
+    end
+    return false
+end
+
+function MystrixHub.Functions.KeeperCanDive(char)
+    local F = MystrixHub.Functions
+    if char:GetAttribute("BodyState") ~= "Animated" then return false end
+    if char:GetAttribute("Role") ~= "Goalkeeper" then return false end
+    local mod = F.MannequinClientModule()
+    if not mod then return false end
+    if type(mod.keeperHere) == "function" then
+        local ok, here = pcall(mod.keeperHere, char)
+        if ok and here == false then return false end
+    end
+    return true
+end
+
 function MystrixHub.Functions.ShotBest(from, family, lob, budget, minAngle, mode)
     local F = MystrixHub.Functions
     local SA = SilentAimState
@@ -4384,10 +5198,10 @@ function MystrixHub.Functions.ShotBest(from, family, lob, budget, minAngle, mode
             local sign = curve > 0 and 1 or -1
             key = ((((math.floor(p.Z * 2) + 2000) * 4096 + (math.floor(p.Y * 2) + 2000)) * 8 + (sign + 1) * 2 + (lob and 1 or 0)) * 2 + (goal.out > 0 and 1 or 0))
             local cdl = dl
-if dl and mode == "strike" then
+    if dl and mode == "strike" then
     cdl = math.max(dl, os.clock() + math.max(budget or 0.012, 0.012) * 0.5)
-end
-vel, spin, miss, ft, blocked, c = F.ShotSolve(env, gy, from, p, speed, curve, minA, maxA, key, bx, bz, bn, lob, simDt, candIters, cdl)
+    end
+    vel, spin, miss, ft, blocked, c = F.ShotSolve(env, gy, from, p, speed, curve, minA, maxA, key, bx, bz, bn, lob, simDt, candIters, cdl)
         end
         if not vel then return nil end
         local dz = math.abs(c.Z - goal.z)
@@ -5037,16 +5851,12 @@ function MystrixHub.Functions.InstallSilentAim()
 end
 
 function MystrixHub.Functions.KickGoalDir(x, z)
-    local F = MystrixHub.Functions
-    local goal = F.SilentAimGoal()
+    local goal = MystrixHub.Functions.ShotGate(Vector3.new(x, 0, z))
     if not goal then return nil end
-    if (x - goal.x) * goal.out >= 0 then return nil end
-    local dx, dz = goal.x - x, goal.z - z
-    local m = math.sqrt(dx * dx + dz * dz)
-    if m < 1.5 then return nil end
-    local range = SilentAimState.Range or 300
-    if range < 300 and m > range then return nil end
-    return Vector3.new(dx / m, 0, dz / m)
+
+    local direction = Vector3.new(goal.x - x, 0, goal.z - z)
+    if direction.Magnitude < 1.5 then return nil end
+    return direction.Unit
 end
 
 function MystrixHub.Functions.InstallPlanAim()
@@ -6085,38 +6895,47 @@ local CallPassSection = CombatTab:Section({
 
 CallPassSection:Toggle({
     Name = "Call Pass",
-    Description = "Kicks go to the teammate calling for the ball.",
+    Description = "Automatically passes to calling teammates outside finishing range.",
     Default = false,
     Callback = function(state)
+        local F = MystrixHub.Functions
         local CP = getgenv().MystrixCallPass
-        if state and not MystrixHub.Functions.InstallSilentAim() then
+
+        CP.Enabled = false
+        F.StopCallPass()
+
+        if not state then return end
+        if not F.InstallSilentAim() then return end
+
+        CP.Enabled = true
+        if not F.StartCallPass() then
             CP.Enabled = false
-            return
         end
-        CP.Enabled = state
-        MystrixHub.CallPassCache = nil
     end,
 })
 
 CallPassSection:Toggle({
     Name = "Offside Check",
-    Description = "Skips teammates who would be offside.",
+    Description = "Skips callers beyond the ball and second-last opponent in the attacking half.",
     Default = true,
     Callback = function(state)
         getgenv().MystrixCallPass.Offside = state
+        MystrixHub.CallPassLock = nil
         MystrixHub.CallPassCache = nil
     end,
 })
 
 CallPassSection:Slider({
-    Name = "Goal Priority Range",
-    Description = "Inside this range you shoot normally.",
+    Name = "Finishing Distance",
+    Description = "Shoot inside this distance from the opponent goal; pass to callers outside it.",
     Min = 0,
     Max = 100,
     Suffix = "st",
     Default = 25,
     Callback = function(value)
         getgenv().MystrixCallPass.GoalRange = value
+        MystrixHub.CallPassLock = nil
+        MystrixHub.CallPassCache = nil
     end,
 })
 
@@ -6650,6 +7469,19 @@ PokeSection:Slider({
     end,
 })
 
+PokeSection:Slider({
+    Name = "Poke Reach",
+    Description = "Raises the game's own poke reach.",
+    Min = 100,
+    Max = 160,
+    Suffix = "%",
+    Default = 100,
+    Callback = function(value)
+        getgenv().MystrixAutoPoke.ReachBoost = value / 100
+        MystrixHub.Functions.ApplyPokeReach()
+    end,
+})
+
 local RagdollSection = PlayerTab:Section({
     Name = "Ragdoll",
     Icon = "lucide:shield",
@@ -6700,6 +7532,31 @@ CooldownSection:Toggle({
         else
             MystrixHub.Functions.StopNoCooldown()
         end
+    end,
+})
+
+local PingSection = PlayerTab:Section({
+    Name = "Ping",
+    Icon = "lucide:wifi",
+    Side = 2,
+})
+
+PingSection:RangeSlider({
+    Name = "Ping Spoofer",
+    Description = "Spoofs your ping to a random value between the two handles.",
+    Min = 0,
+    Max = 999,
+    Default = { 40, 90 },
+    Suffix = "ms",
+    Enabled = false,
+    Callback = function(value)
+        local cfg = getgenv().MystrixPingSpoof
+        cfg.Min = value[1]
+        cfg.Max = value[2]
+    end,
+    EnabledCallback = function(enabled)
+        getgenv().MystrixPingSpoof.Enabled = enabled
+        MystrixHub.Functions.ApplyPingSpoof()
     end,
 })
 
