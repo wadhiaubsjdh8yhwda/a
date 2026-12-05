@@ -28,7 +28,7 @@ if getgenv().MystrixHub then
     task.wait(0.2)
 end
 
-local CURRENT_VERSION = "v2.1"
+local CURRENT_VERSION = "v2.2"
 local DISCORD_INVITE = "46JkThWjPB"
 
 local Services = setmetatable({}, {
@@ -473,41 +473,6 @@ function MystrixHub.Functions.GetPokeAction()
     return nil
 end
 
-function MystrixHub.Functions.GetPokeBinding()
-    local action = MystrixHub.Functions.GetPokeAction()
-    if not action then return nil end
-    local binding = MystrixHub.PokeBinding
-    if not (binding and binding.Parent == action) then
-        if binding then
-            pcall(function() binding:Destroy() end)
-        end
-        binding = Instance.new("InputBinding")
-        binding.Name = "MystrixPoke"
-        binding.Type = Enum.InputBindingType.Scriptable
-        binding.Parent = action
-        MystrixHub.PokeBinding = binding
-        MystrixHub.ConnectionController.Insert({ Disconnect = function()
-            pcall(function() binding:Destroy() end)
-            MystrixHub.PokeBinding = nil
-        end })
-    end
-    return binding, action
-end
-
-function MystrixHub.Functions.FirePoke()
-    local binding, action = MystrixHub.Functions.GetPokeBinding()
-    if not binding then return false end
-    local context = action.Parent
-    if context and context:IsA("InputContext") and not context.Enabled then
-        context.Enabled = true
-    end
-    binding:Fire(true)
-    task.delay(0.08, function()
-        pcall(function() binding:Fire(false) end)
-    end)
-    return true
-end
-
 function MystrixHub.Functions.FindPokeTarget()
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("Root")
@@ -559,20 +524,6 @@ function MystrixHub.Functions.ReleaseAllBindings()
     if V then V.Active = false end
     local F = MystrixHub.Force
     if F then F.Until = 0 end
-end
-
-function MystrixHub.Functions.PokeLegsModule()
-    local H = MystrixHub
-    if H.PokeLegsRef then return H.PokeLegsRef end
-    local ok, mod = pcall(function()
-        local g = Services.ReplicatedStorage:WaitForChild("Shared", 5):WaitForChild("Game", 5)
-        return require(g:WaitForChild("MannequinAnimation", 5):WaitForChild("PokeLegs", 5))
-    end)
-    if ok and type(mod) == "table" then
-        H.PokeLegsRef = mod
-        return mod
-    end
-    return nil
 end
 
 function MystrixHub.Functions.RestorePokeReach()
@@ -1101,19 +1052,6 @@ end
 
 getgenv().MystrixSprint = getgenv().MystrixSprint or { Infinite = false, Auto = false }
 
-function MystrixHub.Functions.MannequinClientModule()
-    local cached = MystrixHub.MannequinClientRef
-    if cached then return cached end
-    local ok, mod = pcall(function()
-        return require(LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client"):WaitForChild("Game"):WaitForChild("MannequinClient"))
-    end)
-    if ok and type(mod) == "table" then
-        MystrixHub.MannequinClientRef = mod
-        return mod
-    end
-    return nil
-end
-
 function MystrixHub.Functions.StopAutoSprint()
     local state = MystrixHub.AutoSprint
     MystrixHub.AutoSprint = nil
@@ -1239,23 +1177,6 @@ function MystrixHub.Functions.RefreshRunSpeed()
     end
 end
 
-function MystrixHub.Functions.SilentAimModules()
-    local SA = getgenv().MystrixSilentAim
-    if SA.BallView and SA.Flight and SA.Families then return true end
-    pcall(function()
-        local gameFolder = LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client"):WaitForChild("Game")
-        SA.BallView = require(gameFolder:WaitForChild("BallView"))
-    end)
-    pcall(function()
-        local sharedGame = Services.ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Game")
-        local Kick = require(sharedGame:WaitForChild("Kick"))
-        SA.Flight = Kick.Flight
-        SA.Families = Kick.Families
-        SA.KeeperRules = require(sharedGame:WaitForChild("KeeperRules"))
-    end)
-    return SA.BallView ~= nil and SA.Flight ~= nil and SA.Families ~= nil
-end
-
 function MystrixHub.Functions.SilentAimGoalCompute()
     local SA = getgenv().MystrixSilentAim
     local char = LocalPlayer.Character
@@ -1345,45 +1266,421 @@ function MystrixHub.Functions.Budget(seconds)
     return seconds * MystrixHub.Functions.DeviceScale()
 end
 
+function MystrixHub.Functions.FindPath(root, path, timeout)
+    local node = root
+    for _, name in ipairs(path) do
+        if not node then return nil end
+        if timeout then
+            node = node:WaitForChild(name, timeout)
+        else
+            node = node:FindFirstChild(name)
+        end
+    end
+    return node
+end
+
+function MystrixHub.Functions.SourceOf(f)
+    if debug and debug.info then
+        local ok, s = pcall(debug.info, f, "s")
+        if ok and type(s) == "string" then return s end
+    end
+    if debug and debug.getinfo then
+        local ok, info = pcall(debug.getinfo, f)
+        if ok and type(info) == "table" then
+            return info.source or info.short_src
+        end
+    end
+    return nil
+end
+
+function MystrixHub.Functions.GcModule(inst, keys)
+    local F = MystrixHub.Functions
+    if not (getgc and keys and #keys > 0) then return nil end
+    local ok, pool = pcall(getgc, true)
+    if not ok or type(pool) ~= "table" then return nil end
+    local full = inst:GetFullName()
+    for _, t in ipairs(pool) do
+        if type(t) == "table" then
+            local match = true
+            for _, k in ipairs(keys) do
+                if type(rawget(t, k)) ~= "function" then
+                    match = false
+                    break
+                end
+            end
+            if match then
+                local src = F.SourceOf(rawget(t, keys[1]))
+                if type(src) == "string" and src:find(full, 1, true) then
+                    return t
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function MystrixHub.Functions.LoadModule(id, root, path, timeout, keys)
+    local F = MystrixHub.Functions
+    local H = MystrixHub
+    local store = H.ModuleStore
+    if not store then
+        store = { Mods = {}, Fail = {}, Gc = {} }
+        H.ModuleStore = store
+    end
+    local hit = store.Mods[id]
+    if hit then return hit end
+    local now = os.clock()
+    if not timeout and now - (store.Fail[id] or -math.huge) < 2 then return nil end
+    local inst = root and F.FindPath(root, path, timeout)
+    local mod
+    if inst and inst:IsA("ModuleScript") then
+        local ok, result = pcall(require, inst)
+        if ok and type(result) == "table" then
+            mod = result
+        elseif keys and now - (store.Gc[id] or -math.huge) > 30 then
+            store.Gc[id] = now
+            mod = F.GcModule(inst, keys)
+        end
+    end
+    if mod then
+        store.Mods[id] = mod
+        store.Fail[id] = nil
+        return mod
+    end
+    store.Fail[id] = os.clock()
+    return nil
+end
+
+function MystrixHub.Functions.ClientMod(id, timeout, keys, ...)
+    local scripts = LocalPlayer:FindFirstChild("PlayerScripts")
+    if not scripts and timeout then
+        scripts = LocalPlayer:WaitForChild("PlayerScripts", timeout)
+    end
+    if not scripts then return nil end
+    return MystrixHub.Functions.LoadModule("c:" .. id, scripts, { "Client", "Game", ... }, timeout, keys)
+end
+
+function MystrixHub.Functions.SharedMod(id, timeout, keys, ...)
+    return MystrixHub.Functions.LoadModule("s:" .. id, Services.ReplicatedStorage, { "Shared", "Game", ... }, timeout, keys)
+end
+
+function MystrixHub.Functions.RewireUpvalues(target, wrapper)
+    local F = MystrixHub.Functions
+    if not (getgc and debug and debug.getupvalues and debug.setupvalue) then return 0 end
+    local src = F.SourceOf(target)
+    if type(src) ~= "string" then return 0 end
+    local ok, pool = pcall(getgc)
+    if not ok or type(pool) ~= "table" then return 0 end
+    local count = 0
+    for _, f in ipairs(pool) do
+        if type(f) == "function" and f ~= wrapper and f ~= target and F.SourceOf(f) == src then
+            local okU, ups = pcall(debug.getupvalues, f)
+            if okU and type(ups) == "table" then
+                for index, value in pairs(ups) do
+                    if value == target and pcall(debug.setupvalue, f, index, wrapper) then
+                        count += 1
+                    end
+                end
+            end
+        end
+    end
+    return count
+end
+
 function MystrixHub.Functions.HookFunction(tbl, key, build)
+    local F = MystrixHub.Functions
     local target = tbl[key]
     if type(target) ~= "function" then return false end
     local holder = { fn = target }
+    local snapshot
+    if clonefunction then
+        local okc, copy = pcall(clonefunction, target)
+        if okc and type(copy) == "function" then snapshot = copy end
+    end
     local wrapper = build(function(...) return holder.fn(...) end)
     if hookfunction then
-        local ok, old = pcall(hookfunction, target, wrapper)
-        if ok then
-            if type(old) == "function" then
-                holder.fn = old
-                return true
+        local makers = { function() return wrapper end }
+        if newlclosure then
+            makers[#makers + 1] = function() return newlclosure(wrapper) end
+        end
+        for _, make in ipairs(makers) do
+            local okm, hook = pcall(make)
+            if okm and type(hook) == "function" then
+                local ok, old = pcall(hookfunction, target, hook)
+                if ok then
+                    local original = type(old) == "function" and old or snapshot
+                    if original then
+                        holder.fn = original
+                        return true, "hookfunction"
+                    end
+                    local restored = false
+                    if restorefunction then
+                        restored = pcall(restorefunction, target)
+                    end
+                    if not restored then
+                        warn("[Mystrix Hub] hookfunction on " .. tostring(key) .. " returned no original and could not be restored")
+                        return false
+                    end
+                    break
+                end
             end
-            return false
         end
     end
-    local function replace()
+    holder.fn = target
+    local function place()
         tbl[key] = wrapper
+        return tbl[key] == wrapper
     end
-    if pcall(replace) and tbl[key] == wrapper then return true end
-    if setreadonly then
-        pcall(setreadonly, tbl, false)
-        if pcall(replace) and tbl[key] == wrapper then return true end
+    local okp, placed = pcall(place)
+    placed = okp and placed == true
+    if not placed then
+        if setreadonly then pcall(setreadonly, tbl, false) end
+        if make_writeable then pcall(make_writeable, tbl) end
+        okp, placed = pcall(place)
+        placed = okp and placed == true
+    end
+    local rewired = F.RewireUpvalues(target, wrapper)
+    if placed or rewired > 0 then
+        warn(string.format("[Mystrix Hub] %s hooked without hookfunction (table=%s, upvalues=%d)", tostring(key), tostring(placed), rewired))
+        return true, "fallback"
     end
     return false
 end
 
+function MystrixHub.Functions.ClientModule(name)
+    return MystrixHub.Functions.ClientMod("m:" .. name, nil, nil, name)
+end
+
+function MystrixHub.Functions.MannequinClientModule(wait)
+    local H = MystrixHub
+    local first = not H.MannequinTried
+    H.MannequinTried = true
+    local mod = H.Functions.ClientMod("MannequinClient", (wait or first) and 6 or nil, { "getAnimator" }, "MannequinClient")
+    if mod then H.MannequinClientRef = mod end
+    return mod
+end
+
+function MystrixHub.Functions.SkillModule(wait)
+    local H = MystrixHub
+    local cached = H.SkillRef
+    if cached then return cached end
+    local mod = H.Functions.ClientMod("SkillPlayback", wait and 8 or nil, { "request" }, "SkillMoves", "Playback")
+    if mod and type(mod.request) == "function" then
+        H.SkillRef = mod
+        return mod
+    end
+    return nil
+end
+
+function MystrixHub.Functions.PokeLegsModule()
+    local H = MystrixHub
+    if H.PokeLegsRef then return H.PokeLegsRef end
+    local mod = H.Functions.SharedMod("PokeLegs", nil, nil, "MannequinAnimation", "PokeLegs")
+    if type(mod) == "table" then
+        H.PokeLegsRef = mod
+        return mod
+    end
+    return nil
+end
+
+function MystrixHub.Functions.SilentAimModules(wait)
+    local F = MystrixHub.Functions
+    local SA = getgenv().MystrixSilentAim
+    if SA.BallView and SA.Flight and SA.Families and SA.KeeperRules then return true end
+    local timeout = wait and 8 or nil
+    if not SA.BallView then
+        SA.BallView = F.ClientMod("BallView", timeout, { "getBall", "freeSim" }, "BallView")
+    end
+    if not (SA.Flight and SA.Families) then
+        local Kick = F.SharedMod("Kick", timeout, nil, "Kick")
+        if Kick then
+            SA.Flight = Kick.Flight
+            SA.Families = Kick.Families
+        end
+    end
+    if not SA.KeeperRules then
+        SA.KeeperRules = F.SharedMod("KeeperRules", timeout, { "ownSide", "area" }, "KeeperRules")
+    end
+    return SA.BallView ~= nil and SA.Flight ~= nil and SA.Families ~= nil and SA.KeeperRules ~= nil
+end
+
+function MystrixHub.Functions.InstallSilentAim()
+    local F = MystrixHub.Functions
+    local SA = getgenv().MystrixSilentAim
+    SA.Redirect = F.SilentAimRedirect
+    local DribbleClient = F.ClientMod("DribbleClient", 10, { "strike" }, "DribbleClient")
+    if not DribbleClient then
+        warn("[Mystrix Hub] silent aim: DribbleClient did not load")
+        return false
+    end
+    if SA.HookedModule ~= DribbleClient then
+        SA.Hooked = false
+        SA.HookedModule = nil
+        SA.PickHooked = nil
+        SA.PlanAimHooked = nil
+        SA.PreviewShowHooked = nil
+        SA.PreviewShowHooking = nil
+        SA.BallView = nil
+        SA.Flight = nil
+        SA.Families = nil
+        SA.KeeperRules = nil
+        SA.Radius = nil
+        MystrixHub.ShotEnvCache = nil
+        MystrixHub.GoalCache = nil
+    end
+    if not F.SilentAimModules(true) then
+        warn("[Mystrix Hub] silent aim: BallView, Kick or KeeperRules did not load")
+        return false
+    end
+    F.InstallPickTrack()
+    pcall(F.InstallPlanAim)
+    if not SA.Hooked then
+        local installed = 0
+        local seen = {}
+        for _, name in ipairs({ "strike", "strikeFree" }) do
+            local fn = DribbleClient[name]
+            if type(fn) == "function" and not seen[fn] then
+                seen[fn] = true
+                local hooked = F.HookFunction(DribbleClient, name, function(callOrig)
+                    return function(from, vel, spin, family, t)
+                        if SA.Enabled and SA.Redirect and type(family) == "string" and typeof(from) == "Vector3" and typeof(vel) == "Vector3" then
+                            local rok, newVel, newSpin = pcall(SA.Redirect, from, vel, spin, family)
+                            if rok then
+                                if newVel then
+                                    SA.LastVel = newVel
+                                    SA.LastAt = os.clock()
+                                    vel = newVel
+                                    spin = newSpin or spin
+                                    local H = getgenv().MystrixHub
+                                    if H then H.ShotLast = nil end
+                                end
+                            else
+                                SA.LastError = tostring(newVel)
+                            end
+                        end
+                        return callOrig(from, vel, spin, family, t)
+                    end
+                end)
+                if hooked then
+                    installed += 1
+                end
+            end
+        end
+        SA.Hooked = installed > 0
+        SA.HookedModule = SA.Hooked and DribbleClient or nil
+        if not SA.Hooked then
+            warn("[Mystrix Hub] silent aim: strike could not be hooked on this executor")
+        end
+    end
+    pcall(F.InstallPlanSync)
+    F.StartShotTick()
+    return SA.Hooked == true
+end
+
+function MystrixHub.Functions.GetPokeBinding()
+    local action = MystrixHub.Functions.GetPokeAction()
+    if not action then return nil end
+    local binding = MystrixHub.PokeBinding
+    if not (binding and binding.Parent == action) then
+        if binding then
+            pcall(function() binding:Destroy() end)
+        end
+        MystrixHub.PokeBinding = nil
+        local okN, created = pcall(Instance.new, "InputBinding")
+        if not okN or not created then return nil, action end
+        pcall(function() created.Name = "MystrixPoke" end)
+        pcall(function() created.Type = Enum.InputBindingType.Scriptable end)
+        local okP = pcall(function() created.Parent = action end)
+        if not okP then
+            pcall(function() created:Destroy() end)
+            return nil, action
+        end
+        binding = created
+        MystrixHub.PokeBinding = binding
+        MystrixHub.ConnectionController.Insert({ Disconnect = function()
+            pcall(function() binding:Destroy() end)
+            MystrixHub.PokeBinding = nil
+        end })
+    end
+    return binding, action
+end
+
+function MystrixHub.Functions.FirePoke()
+    local binding, action = MystrixHub.Functions.GetPokeBinding()
+    if not action then return false end
+    local context = action.Parent
+    if context and context:IsA("InputContext") and not context.Enabled then
+        context.Enabled = true
+    end
+    local target = binding
+    local fired = binding ~= nil and pcall(function() binding:Fire(true) end)
+    if not fired then
+        target = action
+        fired = pcall(function() action:Fire(true) end)
+        if not fired then return false end
+    end
+    task.delay(0.08, function()
+        pcall(function() target:Fire(false) end)
+    end)
+    return true
+end
+
+function MystrixHub.Functions.HookSelfTest()
+    if not hookfunction then return "no hookfunction" end
+    local box = { f = function() return 1 end }
+    local ok, old = pcall(hookfunction, box.f, function() return 2 end)
+    if not ok then return "hookfunction error: " .. tostring(old) end
+    local replaced = box.f() == 2
+    local callable = false
+    if type(old) == "function" then
+        local okO, value = pcall(old)
+        callable = okO and value == 1
+    end
+    return string.format("replaced=%s original=%s", tostring(replaced), tostring(callable))
+end
+
 function MystrixHub.Functions.CapabilityReport()
+    local F = MystrixHub.Functions
     local env = getgenv()
-    local names = { "cloneref", "hookfunction", "hookmetamethod", "getnamecallmethod", "setnamecallmethod", "newcclosure", "setreadonly", "loadstring", "request", "http_request" }
+    local names = { "cloneref", "hookfunction", "clonefunction", "newlclosure", "restorefunction", "hookmetamethod", "getnamecallmethod", "setnamecallmethod", "newcclosure", "setreadonly", "getgc", "loadstring", "request", "http_request" }
     local missing = {}
     for _, name in ipairs(names) do
         if env[name] == nil then
             missing[#missing + 1] = name
         end
     end
-    local scale = MystrixHub.Functions.DeviceScale()
-    local touch = MystrixHub.Functions.IsTouch()
+    for _, name in ipairs({ "info", "getupvalues", "setupvalue" }) do
+        if not (debug and debug[name]) then
+            missing[#missing + 1] = "debug." .. name
+        end
+    end
+    local scale = F.DeviceScale()
+    local touch = F.IsTouch()
     MystrixHub.Capabilities = { missing = missing, scale = scale, touch = touch }
-    warn("[Mystrix Hub] missing: " .. (#missing > 0 and table.concat(missing, ", ") or "none") .. " | device scale: " .. string.format("%.2f", scale) .. " | touch: " .. tostring(touch))
+    local who = "unknown"
+    if identifyexecutor then
+        local ok, name, version = pcall(identifyexecutor)
+        if ok then who = tostring(name) .. " " .. tostring(version or "") end
+    end
+    warn("[Mystrix Hub] executor: " .. who .. " | missing: " .. (#missing > 0 and table.concat(missing, ", ") or "none") .. " | device scale: " .. string.format("%.2f", scale) .. " | touch: " .. tostring(touch))
+    warn("[Mystrix Hub] hook self-test: " .. F.HookSelfTest())
+    task.delay(4, function()
+        local probes = {
+            { "DribbleClient", function() return F.ClientMod("DribbleClient", nil, { "strike" }, "DribbleClient") end },
+            { "BallView", function() return F.ClientMod("BallView", nil, { "getBall", "freeSim" }, "BallView") end },
+            { "MannequinClient", function() return F.MannequinClientModule() end },
+            { "SkillPlayback", function() return F.SkillModule() end },
+            { "Kick", function() return F.SharedMod("Kick", nil, nil, "Kick") end },
+            { "KeeperRules", function() return F.SharedMod("KeeperRules", nil, { "ownSide", "area" }, "KeeperRules") end },
+            { "PokeAction", function() return F.GetPokeAction() end },
+        }
+        local lines = {}
+        for _, item in ipairs(probes) do
+            local ok, value = pcall(item[2])
+            lines[#lines + 1] = item[1] .. "=" .. ((ok and value) and "ok" or "MISSING")
+        end
+        warn("[Mystrix Hub] probe: " .. table.concat(lines, " "))
+    end)
 end
 
 function MystrixHub.Functions.PlanSyncCopy(plan)
@@ -1634,25 +1931,6 @@ function MystrixHub.Functions.StopGuard()
             pcall(function() st.Cm.MovingDirection = Vector3.zero end)
         end
     end
-end
-
-function MystrixHub.Functions.ClientModule(name)
-    local H = MystrixHub
-    local cache = H.ClientModules
-    if not cache then
-        cache = {}
-        H.ClientModules = cache
-    end
-    local cached = cache[name]
-    if cached ~= nil then return cached or nil end
-    local scripts = LocalPlayer:FindFirstChild("PlayerScripts")
-    local client = scripts and scripts:FindFirstChild("Client")
-    local folder = client and client:FindFirstChild("Game")
-    local inst = folder and folder:FindFirstChild(name)
-    if not (inst and inst:IsA("ModuleScript")) then return nil end
-    local ok, mod = pcall(require, inst)
-    cache[name] = (ok and type(mod) == "table") and mod or false
-    return cache[name] or nil
 end
 
 function MystrixHub.Functions.StopBallReach()
@@ -2670,7 +2948,7 @@ function MystrixHub.Functions.StartKeeperBody()
     return true
 end
 
-function MystrixHub.Functions.KeeperDecide(plan, root, cm, now)
+function MystrixHub.Functions.KeeperDecide(plan, root, cm, now, free)
     local F = MystrixHub.Functions
     local cfg = getgenv().MystrixKeeper
     local B = getgenv().MystrixKeeperBody
@@ -2694,6 +2972,7 @@ function MystrixHub.Functions.KeeperDecide(plan, root, cm, now)
     local sign = lat >= 0 and 1 or -1
     local vz = root.AssemblyLinearVelocity.Z * sign
     local function runFn(T)
+        if free then return 0 end
         return F.KeeperRunDist(T, vz, top, accelT)
     end
     local canRun = runFn(math.max(rem - 0.1, 0))
@@ -2707,7 +2986,7 @@ function MystrixHub.Functions.KeeperDecide(plan, root, cm, now)
     local arm = cfg.ArmReach + armPad + long * 1.2
     local vtol = cfg.VReach + torso * 0.6
     local offs = { Low = 0.7, Mid = 1.2, High = 1.9 }
-    local carry = math.clamp(vz, -24, 24) + cfg.DiveBoost
+    local carry = math.clamp(free and 0 or vz, -24, 24) + cfg.DiveBoost
     local best
     for _, kind in ipairs({ "Low", "Mid", "High" }) do
         local prof = F.KeeperDiveProfile(kind)
@@ -2763,18 +3042,8 @@ function MystrixHub.Functions.KeeperPlan(char, root, ball, goal)
     end
 
     if cfg.Preview ~= false and possessor ~= id then
-        local shot = F.FlashActive(char)
-        if shot then
-            local live = false
-            if F.SilentAimModules() then
-                local fs = getgenv().MystrixSilentAim.BallView.freeSim()
-                live = fs ~= nil and fs.vel.Magnitude > 12 and now > shot.at - 0.05
-            end
-            if not live then
-                local flashPlan = F.KeeperFlashPlan(shot, char, root, goal)
-                if flashPlan then return flashPlan end
-            end
-        end
+        local okF, flashPlan = pcall(F.KeeperFlashFor, char, root, goal)
+        if okF and flashPlan then return flashPlan end
     end
 
     if type(possessor) == "number" and possessor ~= 0 then
@@ -2900,7 +3169,7 @@ function MystrixHub.Functions.KeeperPlan(char, root, ball, goal)
     end
 
     local depthIn = (goal.x - pos.X) * goal.side
-    local inArea = depthIn >= 0 and depthIn <= 23 and math.abs(pos.Z - gz) <= 34
+    local inArea = depthIn >= 0 and depthIn <= 26 and math.abs(pos.Z - gz) <= 34
     if cfg.Gather and not selfRecent and inArea and pos.Y - BV.groundBallY(pos) <= 4 then
         local sprint = F.SprintBase()
         local mdx, mdz = pos.X - rp.X, pos.Z - rp.Z
@@ -2917,7 +3186,7 @@ function MystrixHub.Functions.KeeperPlan(char, root, ball, goal)
                 end
             end
         end
-        if mine + 0.15 < rival then
+        if mine <= rival + 0.2 then
             return {
                 kind = "gather",
                 target = Vector3.new(pos.X + vel.X * 0.12, rp.Y, pos.Z + vel.Z * 0.12),
@@ -2941,6 +3210,8 @@ function MystrixHub.Functions.StartKeeper()
         Acc = 1,
         Plan = nil,
         Controlling = false,
+        Free = false,
+        FreeUntil = 0,
         DiveNext = 0,
         PokeNext = 0,
         SlideNext = 0,
@@ -2963,7 +3234,7 @@ function MystrixHub.Functions.StartKeeper()
     end
 
     local function release()
-        if st.Controlling and st.Cm and st.Cm.Parent then
+        if st.Controlling and not st.Free and st.Cm and st.Cm.Parent then
             st.Cm.MovingDirection = Vector3.zero
         end
         st.Controlling = false
@@ -3028,52 +3299,57 @@ function MystrixHub.Functions.StartKeeper()
         local now = os.clock()
         local rp = root.Position
         local kind = plan.kind
-        local speed = F.SprintBase() * math.max(getgenv().MystrixSprint.Boost or 1, 1)
-        local active = cm.ActiveController
-        if active == nil or active.Name == "BodyIdleController" then
-            local gc = cm:FindFirstChild("GroundController")
-            if gc then cm.ActiveController = gc end
-        end
-        local goalT = plan.target
-        local tau = kind == "save" and 0.02 or (kind == "claim" and 0.03 or (kind == "rush" and 0.07 or 0.12))
-        if not st.Tgt or (st.Tgt - goalT).Magnitude > 25 then
-            st.Tgt = goalT
-        else
-            st.Tgt = st.Tgt:Lerp(goalT, 1 - math.exp(-dt / tau))
-        end
-        local tgt = st.Tgt
-        local dx, dz = tgt.X - rp.X, tgt.Z - rp.Z
-        local dist = math.sqrt(dx * dx + dz * dz)
-        if st.Moving then
-            if dist < 0.25 then st.Moving = false end
-        elseif dist > 0.6 then
-            st.Moving = true
-        end
-        if st.Moving and dist > 0.001 then
-            local mag = kind == "hold" and math.clamp(dist / (speed * 0.2), 0.15, 1) or 1
-            local want = Vector3.new(dx / dist, 0, dz / dist) * mag
-            st.Dir = st.Dir:Lerp(want, 1 - math.exp(-dt / 0.03))
-            cm.MovingDirection = st.Dir
-            cm.BaseMoveSpeed = math.max(cm.BaseMoveSpeed, speed)
-        else
+        local free = F.KeeperFree(st, now)
+        st.Free = free
+
+        if free then
+            st.Controlling = false
+            st.Tgt = nil
+            st.Moving = false
             st.Dir = Vector3.zero
-            cm.MovingDirection = Vector3.zero
-        end
-        if F.KeeperLocked() then
-            local gc = cm:FindFirstChild("GroundController")
-            if gc and gc.AccelerationTime > 0.18 then
-                gc.AccelerationTime = 0.18
+            st.Face = nil
+        else
+            local speed = F.SprintBase() * math.max(getgenv().MystrixSprint.Boost or 1, 1)
+            local active = cm.ActiveController
+            if active == nil or active.Name == "BodyIdleController" then
+                local gc = cm:FindFirstChild("GroundController")
+                if gc then cm.ActiveController = gc end
             end
-        end
-        local look = plan.look
-        if look then
-            local fx, fz = look.X - rp.X, look.Z - rp.Z
-            local fm = math.sqrt(fx * fx + fz * fz)
-            if fm > 1 then
-                cm.FacingDirection = steer(Vector3.new(fx / fm, 0, fz / fm), dt)
+            local goalT = plan.target
+            local tau = kind == "save" and 0.02 or (kind == "claim" and 0.03 or (kind == "rush" and 0.07 or 0.12))
+            if not st.Tgt or (st.Tgt - goalT).Magnitude > 25 then
+                st.Tgt = goalT
+            else
+                st.Tgt = st.Tgt:Lerp(goalT, 1 - math.exp(-dt / tau))
             end
+            local tgt = st.Tgt
+            local dx, dz = tgt.X - rp.X, tgt.Z - rp.Z
+            local dist = math.sqrt(dx * dx + dz * dz)
+            if st.Moving then
+                if dist < 0.25 then st.Moving = false end
+            elseif dist > 0.6 then
+                st.Moving = true
+            end
+            if st.Moving and dist > 0.001 then
+                local mag = kind == "hold" and math.clamp(dist / (speed * 0.2), 0.15, 1) or 1
+                local want = Vector3.new(dx / dist, 0, dz / dist) * mag
+                st.Dir = st.Dir:Lerp(want, 1 - math.exp(-dt / 0.03))
+                cm.MovingDirection = st.Dir
+                cm.BaseMoveSpeed = math.max(cm.BaseMoveSpeed, speed)
+            else
+                st.Dir = Vector3.zero
+                cm.MovingDirection = Vector3.zero
+            end
+            local look = plan.look
+            if look then
+                local fx, fz = look.X - rp.X, look.Z - rp.Z
+                local fm = math.sqrt(fx * fx + fz * fz)
+                if fm > 1 then
+                    cm.FacingDirection = steer(Vector3.new(fx / fm, 0, fz / fm), dt)
+                end
+            end
+            st.Controlling = true
         end
-        st.Controlling = true
 
         local serverNow = workspace:GetServerTimeNow()
 
@@ -3091,7 +3367,7 @@ function MystrixHub.Functions.StartKeeper()
         if cfg.Dive and (kind == "save" or kind == "claim") and now >= st.DiveNext and char:GetAttribute("Role") == "Goalkeeper" then
             local ballFlat = Vector3.new(plan.from.X - rp.X, 0, plan.from.Z - rp.Z).Magnitude
             if plan.flash or ballFlat <= (cfg.CommitRange or 45) * (1 + (cfg.LongAggr or 0) * 0.3) then
-                local diveKind, rem, fireAt, lat, vec = F.KeeperDecide(plan, root, cm, now)
+                local diveKind, rem, fireAt, lat, vec = F.KeeperDecide(plan, root, cm, now, free)
                 if diveKind and rem <= fireAt and rem >= -0.1 then
                     if F.KeeperDive(char, diveKind, vec) then
                         st.DiveNext = now + (diveKind == "Jump" and 0.7 or 1.4)
@@ -3102,7 +3378,7 @@ function MystrixHub.Functions.StartKeeper()
             end
         end
 
-        if cfg.Dive and kind == "rush" and plan.carrier and plan.carrier.Parent and now >= st.SlideNext then
+        if not free and cfg.Dive and kind == "rush" and plan.carrier and plan.carrier.Parent and now >= st.SlideNext then
             local cp = plan.carrier.Position
             local sx, sz = cp.X - rp.X, cp.Z - rp.Z
             local acts = F.KeeperActions()
@@ -3116,7 +3392,7 @@ function MystrixHub.Functions.StartKeeper()
         end
     end
 
-    RunService:BindToRenderStep("MystrixKeeper", Enum.RenderPriority.Input.Value + 2, function(dt)
+    RunService:BindToRenderStep("MystrixKeeper", Enum.RenderPriority.Input.Value + 12, function(dt)
         if not cfg.Enabled then
             release()
             return
@@ -3352,6 +3628,61 @@ function MystrixHub.Functions.KeeperSave(lat, y, T, dist)
         if dist >= cfg.SureFrom then save = 1 end
     end
     return best, save
+end
+
+function MystrixHub.Functions.KeeperManualInput()
+    local H = MystrixHub
+    local action = H.KeeperMoveAction
+    if not (action and action.Parent) then
+        local scripts = LocalPlayer:FindFirstChild("PlayerScripts")
+        local context = scripts and scripts:FindFirstChild("Mannequin")
+        action = context and context:FindFirstChild("Move")
+        if not (action and action:IsA("InputAction")) then
+            action = nil
+        end
+        H.KeeperMoveAction = action
+    end
+    if action then
+        local ok, state = pcall(action.GetState, action)
+        return ok and typeof(state) == "Vector2" and state.Magnitude > 0.1
+    end
+    local uis = Services.UserInputService
+    for _, key in ipairs({ Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, Enum.KeyCode.Up, Enum.KeyCode.Down, Enum.KeyCode.Left, Enum.KeyCode.Right }) do
+        local ok, down = pcall(uis.IsKeyDown, uis, key)
+        if ok and down then return true end
+    end
+    return false
+end
+
+function MystrixHub.Functions.KeeperFree(st, now)
+    local F = MystrixHub.Functions
+    local cfg = getgenv().MystrixKeeper
+    if cfg.FreeShiftlock ~= false and F.KeeperLocked() then
+        return true
+    end
+    if cfg.ManualOverride ~= false then
+        if F.KeeperManualInput() then
+            st.FreeUntil = now + 0.3
+            return true
+        end
+        if now < (st.FreeUntil or 0) then
+            return true
+        end
+    end
+    return false
+end
+
+function MystrixHub.Functions.KeeperFlashFor(char, root, goal)
+    local F = MystrixHub.Functions
+    local shot = F.FlashActive(char)
+    if not shot then return nil end
+    if F.SilentAimModules() then
+        local fs = getgenv().MystrixSilentAim.BallView.freeSim()
+        if fs and fs.vel.Magnitude > 12 and os.clock() > shot.at - 0.05 then
+            return nil
+        end
+    end
+    return F.KeeperFlashPlan(shot, char, root, goal)
 end
 
 function MystrixHub.Functions.KeeperAt(goal, from, keeper, kit)
@@ -3825,24 +4156,6 @@ function MystrixHub.Functions.AutoTick(st)
         st.ScanAt = now + 0.1
         F.AutoAir(st, T, char, root, ball, goal, goalDist, now)
     end
-end
-
-function MystrixHub.Functions.SkillModule()
-    local cached = MystrixHub.SkillRef
-    if cached then return cached end
-    local ok, mod = pcall(function()
-        local scripts = LocalPlayer:FindFirstChild("PlayerScripts")
-        local client = scripts and scripts:FindFirstChild("Client")
-        local gameFolder = client and client:FindFirstChild("Game")
-        local skill = gameFolder and gameFolder:FindFirstChild("SkillMoves")
-        local playback = skill and skill:FindFirstChild("Playback")
-        return playback and require(playback)
-    end)
-    if ok and type(mod) == "table" and type(mod.request) == "function" then
-        MystrixHub.SkillRef = mod
-        return mod
-    end
-    return nil
 end
 
 function MystrixHub.Functions.SkillThreat(char, root, range)
@@ -5105,9 +5418,12 @@ function MystrixHub.Functions.KeeperLocked()
     local cam = MystrixHub.Functions.ClientModule("GameCamera")
     if cam and type(cam.isLocked) == "function" then
         local ok, value = pcall(cam.isLocked)
-        return ok and value == true
+        if ok then return value == true end
     end
-    return false
+    local ok, behavior = pcall(function()
+        return Services.UserInputService.MouseBehavior
+    end)
+    return ok and behavior == Enum.MouseBehavior.LockCenter
 end
 
 function MystrixHub.Functions.KeeperCanDive(char)
@@ -5783,71 +6099,6 @@ function MystrixHub.Functions.InstallPickTrack()
     if installed then
         SA.PickHooked = true
     end
-end
-
-function MystrixHub.Functions.InstallSilentAim()
-    local F = MystrixHub.Functions
-    local SA = getgenv().MystrixSilentAim
-    SA.Redirect = F.SilentAimRedirect
-    local ok, DribbleClient = pcall(function()
-        return require(LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client"):WaitForChild("Game"):WaitForChild("DribbleClient"))
-    end)
-    if not (ok and type(DribbleClient) == "table") then
-        return false
-    end
-    if SA.HookedModule ~= DribbleClient then
-        SA.Hooked = false
-        SA.HookedModule = nil
-        SA.PickHooked = nil
-        SA.PlanAimHooked = nil
-        SA.PreviewShowHooked = nil
-        SA.PreviewShowHooking = nil
-        SA.BallView = nil
-        SA.Flight = nil
-        SA.Families = nil
-        SA.KeeperRules = nil
-        SA.Radius = nil
-        MystrixHub.ShotEnvCache = nil
-        MystrixHub.GoalCache = nil
-    end
-    F.SilentAimModules()
-    F.InstallPickTrack()
-    pcall(F.InstallPlanAim)
-    if not SA.Hooked then
-        local installed = 0
-        for _, name in ipairs({ "strike", "strikeFree" }) do
-            if type(DribbleClient[name]) == "function" then
-                local hooked = F.HookFunction(DribbleClient, name, function(callOrig)
-                    return function(from, vel, spin, family, t)
-                        if SA.Enabled and SA.Redirect and type(family) == "string" and typeof(from) == "Vector3" and typeof(vel) == "Vector3" then
-                            local rok, newVel, newSpin = pcall(SA.Redirect, from, vel, spin, family)
-                            if rok then
-                                if newVel then
-                                    SA.LastVel = newVel
-                                    SA.LastAt = os.clock()
-                                    vel = newVel
-                                    spin = newSpin or spin
-                                    local H = getgenv().MystrixHub
-                                    if H then H.ShotLast = nil end
-                                end
-                            else
-                                SA.LastError = tostring(newVel)
-                            end
-                        end
-                        return callOrig(from, vel, spin, family, t)
-                    end
-                end)
-                if hooked then
-                    installed += 1
-                end
-            end
-        end
-        SA.Hooked = installed > 0
-        SA.HookedModule = SA.Hooked and DribbleClient or nil
-    end
-    pcall(F.InstallPlanSync)
-    F.StartShotTick()
-    return SA.Hooked == true
 end
 
 function MystrixHub.Functions.KickGoalDir(x, z)
@@ -6841,7 +7092,8 @@ DribbleSection:Toggle({
     Callback = function(state)
         local AD = getgenv().MystrixAutoDribble
         if state then
-            if not MystrixHub.Functions.SkillModule() then
+            if not MystrixHub.Functions.SkillModule(true) then
+                warn("[Mystrix Hub] auto dribble: SkillMoves.Playback did not load")
                 AD.Enabled = false
                 return
             end
