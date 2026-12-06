@@ -1621,6 +1621,7 @@ function MystrixHub.Functions.Diagnose()
     end
     add("silentaim lastError=" .. tostring(SA.LastError) .. " enabled=" .. tostring(SA.Enabled) .. " onlyGoal=" .. tostring(SA.OnlyGoalShots) .. " range=" .. tostring(SA.Range) .. " tol=" .. tostring(SA.GoalTolerance))
     add("maxpower hooked=" .. tostring(getgenv().MystrixMaxPower.Hooked) .. " trickfilter=" .. tostring(getgenv().MystrixTrickFilter.V2))
+    add("plansync method=" .. tostring(SA.PlanSyncMethod) .. " hooked=" .. tostring(SA.PlanHooked) .. " probe=" .. tostring(SA.PlanProbeSeen) .. " solveSync=" .. tostring(SA.SolveSync))
     local char = LocalPlayer.Character
     add("team=" .. tostring(char and char:GetAttribute("Team")) .. " role=" .. tostring(char and char:GetAttribute("Role")) .. " body=" .. tostring(char and char:GetAttribute("BodyState")))
     local okg, goal = pcall(F.SilentAimGoal)
@@ -1720,6 +1721,7 @@ function MystrixHub.Functions.InstallSilentAim()
     end
     pcall(F.InstallPickTrack)
     pcall(F.InstallPlanAim)
+    pcall(F.InstallSolveRedirect)
     local installed = 0
     local seen = {}
     for _, name in ipairs({ "strike", "strikeFree" }) do
@@ -6112,63 +6114,186 @@ function MystrixHub.Functions.SilentAimPlan(plan)
     return vel, spin
 end
 
+function MystrixHub.Functions.PlanProcess(first)
+    local F = MystrixHub.Functions
+    local SA = getgenv().MystrixSilentAim
+    if type(first) == "table" and rawget(first, "MystrixProbe") then
+        SA.PlanProbeSeen = true
+        return nil
+    end
+    if not SA.Enabled then return nil end
+    local ok, copy = pcall(F.PlanSyncCopy, first)
+    if ok and copy then
+        F.Count("plan_copy")
+        return copy
+    end
+    return nil
+end
+
+function MystrixHub.Functions.InstallRouteSync()
+    local F = MystrixHub.Functions
+    local list = F.GcTables()
+    if not list then return 0 end
+    local count = 0
+    for i = 1, #list do
+        local t = list[i]
+        local ok, fn = pcall(rawget, t, "FireServer")
+        if ok and type(fn) == "function" then
+            local src = F.SourceOf(fn)
+            if type(src) == "string" and src:find("MatchLink", 1, true) then
+                local hooked = F.HookFunction(t, "FireServer", function(callOrig)
+                    return function(self, first, ...)
+                        local H = getgenv().MystrixHub
+                        local FF = H and H.Functions
+                        if FF then
+                            local copy = FF.PlanProcess(first)
+                            if copy then return callOrig(self, copy, ...) end
+                        end
+                        return callOrig(self, first, ...)
+                    end
+                end, "routesync", true)
+                if hooked then count += 1 end
+            end
+        end
+    end
+    return count
+end
+
 function MystrixHub.Functions.InstallPlanSync()
+    local F = MystrixHub.Functions
     local SA = getgenv().MystrixSilentAim
     if SA.PlanHooked then return true end
-    local getMethod, setMethod = getnamecallmethod, setnamecallmethod
-    if hookmetamethod and getMethod and setMethod then
+
+    local function probe()
+        SA.PlanProbeSeen = false
+        pcall(function()
+            Instance.new("RemoteEvent"):FireServer({ MystrixProbe = true })
+        end)
+        return SA.PlanProbeSeen == true
+    end
+
+    local function viaNamecall()
+        if not (hookmetamethod and getnamecallmethod and setnamecallmethod) then return false end
+        local old
         local ok = pcall(function()
-            local old
             old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-                local method = getMethod()
+                local method = getnamecallmethod()
                 if method ~= "FireServer" then
-                    setMethod(method)
+                    setnamecallmethod(method)
                     return old(self, ...)
                 end
                 local H = getgenv().MystrixHub
                 local FF = H and H.Functions
-                local on = getgenv().MystrixSilentAim.Enabled
-                if not (FF and on) then
-                    setMethod(method)
-                    return old(self, ...)
-                end
-                local okc, copy = pcall(FF.PlanSyncCopy, (...))
-                setMethod(method)
-                if okc and copy then
-                    return old(self, copy, select(2, ...))
-                end
+                local copy = FF and FF.PlanProcess((...))
+                setnamecallmethod(method)
+                if copy then return old(self, copy, select(2, ...)) end
                 return old(self, ...)
             end))
             if type(old) ~= "function" then error("no original") end
         end)
-        if ok then
-            SA.PlanHooked = true
-            return true
-        end
+        return ok and probe()
     end
-    if hookfunction then
-        local ok = pcall(function()
-            local fire = Instance.new("RemoteEvent").FireServer
+
+    local function viaHookfunction()
+        if not hookfunction then return false end
+        local fire = Instance.new("RemoteEvent").FireServer
+        local makers = {
+            function(f) return f end,
+            function(f) return newcclosure(f) end,
+        }
+        for _, make in ipairs(makers) do
             local old
-            old = hookfunction(fire, newcclosure(function(self, ...)
+            local handler = function(self, ...)
                 local H = getgenv().MystrixHub
                 local FF = H and H.Functions
-                if FF and getgenv().MystrixSilentAim.Enabled then
-                    local okc, copy = pcall(FF.PlanSyncCopy, (...))
-                    if okc and copy then
-                        return old(self, copy, select(2, ...))
-                    end
-                end
+                local copy = FF and FF.PlanProcess((...))
+                if copy then return old(self, copy, select(2, ...)) end
                 return old(self, ...)
-            end))
-            if type(old) ~= "function" then error("no original") end
-        end)
-        if ok then
-            SA.PlanHooked = true
-            return true
+            end
+            local okm, hook = pcall(make, handler)
+            if okm and type(hook) == "function" then
+                local okh, res = pcall(hookfunction, fire, hook)
+                if okh and type(res) == "function" then
+                    old = res
+                    if probe() then return true end
+                    if restorefunction then pcall(restorefunction, fire) end
+                end
+            end
+        end
+        return false
+    end
+
+    if viaNamecall() then
+        SA.PlanSyncMethod = "namecall"
+    elseif viaHookfunction() then
+        SA.PlanSyncMethod = "hookfunction"
+    else
+        local n = F.InstallRouteSync()
+        SA.PlanSyncMethod = n > 0 and ("route:" .. n) or "none"
+    end
+    SA.PlanHooked = SA.PlanSyncMethod ~= "none"
+    return SA.PlanHooked
+end
+
+function MystrixHub.Functions.SolveRedirect(from, vel, spin, family)
+    local F = MystrixHub.Functions
+    local SA = getgenv().MystrixSilentAim
+    local seen, any = {}, false
+    if debug and debug.info then
+        for level = 1, 10 do
+            local ok, name = pcall(debug.info, level, "n")
+            if not ok then break end
+            if type(name) == "string" and name ~= "" then
+                seen[name] = true
+                any = true
+            end
         end
     end
-    return false
+    if seen.previewOf and not (seen.begin or seen.strike or seen.strikeFree) then
+        F.Count("solve_preview_skipped")
+        return nil
+    end
+    local nv, ns = F.SilentAimRedirect(from, vel, spin, family)
+    if not nv then
+        F.Count("solve_not_redirected")
+        return nil
+    end
+    if seen.begin or not any then
+        SA.Pending = { from = from, family = family, vel = nv, spin = ns, at = os.clock() }
+    end
+    F.Count(seen.strike and "solve_strike" or (seen.strikeFree and "solve_strikefree" or "solve_plan"))
+    return nv, ns
+end
+
+function MystrixHub.Functions.InstallSolveRedirect()
+    local F = MystrixHub.Functions
+    local Kick = F.SharedMod("Kick", 10, nil, "Kick")
+    local Strike = Kick and Kick.Strike
+    if type(Strike) ~= "table" then return false end
+    return F.HookFunction(Strike, "solve", function(callOrig)
+        return function(spec, ...)
+            local result = callOrig(spec, ...)
+            local H = getgenv().MystrixHub
+            local SA = getgenv().MystrixSilentAim
+            if not (H and SA.Enabled and SA.SolveSync ~= false) then return result end
+            if type(spec) ~= "table" or type(result) ~= "table" then return result end
+            local from, vel = spec.from, result.vel
+            local family = type(spec.family) == "table" and spec.family.name
+            if typeof(from) ~= "Vector3" or typeof(vel) ~= "Vector3" or type(family) ~= "string" then
+                return result
+            end
+            local okr, nv, ns = pcall(H.Functions.SolveRedirect, from, vel, result.spin, family)
+            if not okr then
+                SA.LastError = tostring(nv)
+                return result
+            end
+            if not nv then return result end
+            local copy = table.clone(result)
+            copy.vel = nv
+            copy.spin = ns or result.spin
+            return copy
+        end
+    end, "solvesync") == true
 end
 
 function MystrixHub.Functions.CurrentFamily()
