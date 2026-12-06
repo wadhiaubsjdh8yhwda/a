@@ -3,6 +3,18 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 local GuiService = game:GetService("GuiService")
+local GetIdentity = getthreadidentity or getidentity or getthreadcontext
+local SetIdentity = setthreadidentity or setidentity or setthreadcontext
+local LibIdentity = 8
+if GetIdentity then
+	local ok, id = pcall(GetIdentity)
+	if ok and type(id) == "number" and id > LibIdentity then LibIdentity = id end
+end
+
+local function elevate()
+	if SetIdentity then pcall(SetIdentity, LibIdentity) end
+end
+local IdentityWarned = false
 
 local INTER = "rbxassetid://12187365364"
 local Vec2, Dim2 = Vector2.new, UDim2.new
@@ -418,7 +430,14 @@ local function setText(inst, text, prop)
 	local entry = Cased[inst]
 	if not entry then entry = {}; Cased[inst] = entry end
 	entry[prop] = text
-	inst[prop] = applyCase(text)
+	local shown = applyCase(text)
+	if pcall(function() inst[prop] = shown end) then return end
+	elevate()
+	local ok, err = pcall(function() inst[prop] = shown end)
+	if not ok and not IdentityWarned then
+		IdentityWarned = true
+		warn("[Blossom] setText failed after elevate: " .. tostring(err))
+	end
 end
 
 local function applyTextSettings()
@@ -5195,6 +5214,7 @@ end
 function Window:_tick(kind, name)
 	local load = self.Load
 	if not load or not load.Active then return end
+	elevate()
 	load.Count += 1
 	load.Last = os.clock()
 	load.SetStatus(name and ("Creating %s: %s"):format(kind, tostring(name)) or ("Creating " .. kind), load.Count)
@@ -5207,6 +5227,7 @@ function Window:_tick(kind, name)
 	animate(load, "Progress", goal, "Smooth", { Step = load.Render })
 	if os.clock() - load.Slice > load.Budget then
 		task.wait()
+		elevate()
 		load.Slice = os.clock()
 	end
 end
