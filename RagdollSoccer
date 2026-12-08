@@ -4377,30 +4377,31 @@ function S.InstallGoalkeeper()
         DiveOn = true,
         PositionOn = true,
         RushOn = true,
+        GatherOn = true,
         PokeOn = true,
+        PreviewOn = true,
         Depth = 4.5,
+        DiveRange = 22,
+        Commit = 45,
+        RushRange = 34,
         Timing = 0.03,
-        HitOn = false,
-        HitSize = 1.5,
-        CatchOn = false,
-        ArmOn = false,
-        ArmReachBoost = 2,
-        BaseCleanup = S.Cleanup,
-        StandReach = 3.2,
-        StandH = 5.2,
-        JumpH = 8.2,
-        LowH = 2.2,
-        MaxOut = 28,
-        MinShot = 12,
-        Commit = 1.8,
-        Horizon = 3.2,
-        PredictAge = 0.15,
         ArmReach = 3.4,
-        VReach = 2.8,
+        StandReach = 2,
+        Predive = 0.1,
+        LongAggr = 0.5,
         DiveBoost = 10,
-        JumpLead = 0.26,
-        GatherSpeed = 46,
-        RushRange = 30,
+        VReach = 2.8,
+        ReachHeight = 6.6,
+        Style = "Auto",
+        HitOn = false,
+        CatchOn = false,
+        Torso = 1.4,
+        Arm = 1.2,
+        BaseCleanup = S.Cleanup,
+        StandH = 5.2,
+        MaxOut = 28,
+        MinShot = 14,
+        Horizon = 3.2,
         AccelT = 0.28,
         Kinds = { "Low", "Mid", "High" },
         Offsets = { Low = 0.7, Mid = 1.2, High = 1.9 },
@@ -4410,12 +4411,15 @@ function S.InstallGoalkeeper()
             LeftForearm = "Arm", RightForearm = "Arm",
             LeftHand = "Arm", RightHand = "Arm",
         },
+        Conns = {},
+        Bindings = {},
         Acc = 1,
         Controlling = false,
         Moving = false,
         Dir = Vector3.zero,
         DiveNext = 0,
         PokeNext = 0,
+        SlideNext = 0,
         FreeUntil = 0,
         MoveLookAt = 0,
         RushUntil = 0,
@@ -4427,7 +4431,7 @@ function S.InstallGoalkeeper()
         Times = table.create(256),
         Pred = {},
         Profiles = {},
-        Touches = {},
+        ProfileFail = {},
         Modules = {},
     }
 
@@ -4438,7 +4442,8 @@ function S.InstallGoalkeeper()
     G.Dives = require(S.Game:WaitForChild("KeeperDives"))
     G.Hands = require(S.Game:WaitForChild("KeeperHands"))
     G.Tuning = require(S.Game:WaitForChild("MannequinAnimation"):WaitForChild("Tuning"))
-    G.Remote = require(shared:WaitForChild("Net")):RemoteEvent("MannequinDev")
+    G.Net = require(shared:WaitForChild("Net"))
+    G.Remote = G.Net:RemoteEvent("MannequinDev")
     G.PokeRange = math.clamp(G.Rules.Poke.Range, 1, 6.2)
     G.HandsBase = {
         SAVE_PAD = G.Hands.SAVE_PAD,
@@ -4639,13 +4644,12 @@ function S.InstallGoalkeeper()
         return best
     end
 
-    function G.Run(time, velocity)
+    function G.Run(time, velocity, top, accelT)
         if time <= 0 then
             return 0
         end
 
-        local top = G.Tuning.Speed.Sprint
-        local acceleration = top / G.AccelT
+        local acceleration = top / accelT
         local ramp = math.max((top - velocity) / acceleration, 0)
 
         if time <= ramp then
@@ -4699,97 +4703,83 @@ function S.InstallGoalkeeper()
         return count
     end
 
-function G.Predict(ball, event, pos, vel, spin, goal, myDepth, now)
-    local pred = G.Pred
-    local seq = event and event.seq or 0
-    local stamp = event and event.t or 0
+    function G.Scan(pos, count, goal)
+        local path, times = G.Path, G.Times
+        local kd = math.max(G.Depth * 1.3, 2)
+        local side, lineX = goal.Side, goal.X
+        local prev, prevT = pos, 0
+        local prevDepth = (lineX - pos.X) * side
+        local first, firstT, cross, crossT, claim, claimT
 
-    if pred.Ball == ball
-        and pred.Goal == goal
-        and pred.Seq == seq
-        and pred.Stamp == stamp
-        and now - pred.At < math.min(G.PredictAge, 1 / 30)
-        and pred.Depth
-        and math.abs(pred.Depth - myDepth) < 0.5
-    then
-        return pred
-    end
+        for index = 1, count do
+            local point, time = path[index], times[index]
+            local depth = (lineX - point.X) * side
+            local height = point.Y - goal.Ground
 
-    if G.ParamsBall ~= ball then
-        G.Params = flight.params(ball)
-        G.ParamsBall = ball
-    end
-
-    local ground = G.BallView.groundBallY(pos)
-    local count = G.Trace(goal, pos, vel, spin, ground)
-    local kd = math.clamp(myDepth + 1, 2, 14)
-    local path, times = G.Path, G.Times
-    local prev, prevTime = pos, 0
-    local prevDepth = (goal.X - pos.X) * goal.Side
-    local hit, hitTime, cross, claim, claimTime
-
-    for index = 1, count do
-        local point, time = path[index], times[index]
-        local depth = (goal.X - point.X) * goal.Side
-        local height = point.Y - goal.Ground
-
-        if not hit and prevDepth >= kd and depth <= kd and prevDepth > depth then
-            local alpha = math.clamp(
-                (prevDepth - kd) / (prevDepth - depth),
-                0,
-                1
-            )
-
-            hit = prev:Lerp(point, alpha)
-            hitTime = prevTime + (time - prevTime) * alpha
-        elseif not hit and prevDepth < kd and prevDepth >= 0 and depth >= 0 then
-            hit, hitTime = point, time
-        end
-
-        if not claim
-            and time >= 0.1
-            and depth >= 0.5
-            and depth <= 20
-            and math.abs(point.Z - goal.Z) <= goal.Half * 1.7
-            and height >= -0.3
-            and height <= G.JumpH + 0.6
-        then
-            claim, claimTime = point, time
-        end
-
-        if prevDepth > 0 and depth <= 0 then
-            cross = prev:Lerp(point, prevDepth / (prevDepth - depth))
-
-            if not hit then
-                hit = cross
-                hitTime = prevTime
-                    + (time - prevTime) * prevDepth / (prevDepth - depth)
+            if not first
+                and time >= 0.03
+                and depth >= 0
+                and depth <= kd
+                and height >= -0.3
+                and height <= G.ReachHeight
+            then
+                first, firstT = point, time
             end
 
-            break
+            if not claim
+                and time >= 0.1
+                and depth >= 0.5
+                and depth <= 20
+                and math.abs(point.Z - goal.Z) <= goal.Half * 1.7
+                and height >= -0.3
+                and height <= G.ReachHeight + 0.6
+            then
+                claim, claimT = point, time
+            end
+
+            if prevDepth > 0 and depth <= 0 then
+                local alpha = prevDepth / (prevDepth - depth)
+                cross = prev:Lerp(point, alpha)
+                crossT = prevT + (time - prevT) * alpha
+                break
+            end
+
+            prev, prevT, prevDepth = point, time, depth
         end
 
-        prev, prevTime, prevDepth = point, time, depth
+        return first, firstT, cross, crossT, claim, claimT
     end
 
-    pred.Depth = myDepth
-    pred.Ball, pred.Goal = ball, goal
-    pred.Seq, pred.Stamp, pred.At = seq, stamp, now
-    pred.Hit, pred.HitT = hit, hitTime
-    pred.Claim, pred.ClaimT = claim, claimTime
-    pred.OnTarget = cross ~= nil
-        and math.abs(cross.Z - goal.Z) <= goal.Half + 1
-        and cross.Y - goal.Ground <= goal.Top - goal.Ground + 1
-        and cross.Y - goal.Ground >= -0.5
+    function G.Predict(ball, pos, vel, spin, goal, out)
+        if G.ParamsBall ~= ball then
+            G.Params = flight.params(ball)
+            G.ParamsBall = ball
+        end
 
-    return pred
-end
+        local count = G.Trace(goal, pos, vel, spin, G.BallView.groundBallY(pos))
+        local first, firstT, cross, crossT, claim, claimT = G.Scan(pos, count, goal)
+
+        out.Hit = first or cross
+        out.HitT = first and firstT or crossT
+        out.Claim, out.ClaimT = claim, claimT
+        out.Focus = count > 0 and G.Path[math.min(count, 33)] or pos
+        out.OnTarget = cross ~= nil
+            and math.abs(cross.Z - goal.Z) <= goal.Half + 1.5
+            and cross.Y - goal.Ground <= goal.Top - goal.Ground + 1
+            and cross.Y - goal.Ground >= -0.5
+
+        return out
+    end
 
     function G.Profile(kind)
         local cached = G.Profiles[kind]
 
-        if cached ~= nil then
-            return cached or nil
+        if cached then
+            return cached
+        end
+
+        if os.clock() < (G.ProfileFail[kind] or 0) then
+            return nil
         end
 
         local ok, profile = pcall(function()
@@ -4811,129 +4801,179 @@ end
                 height[index + 1] = point.Y
             end
 
-            return { Step = step, D = distance, H = height, Max = count * step, Takeoff = track.takeoff }
+            return { Step = step, D = distance, H = height, Takeoff = track.takeoff }
         end)
 
-        profile = ok and profile or false
-        G.Profiles[kind] = profile
+        if ok and profile then
+            G.Profiles[kind] = profile
 
-        return profile or nil
-    end
-
-    function G.TouchOf(kind)
-        local touch = G.Touches[kind]
-
-        if touch then
-            return touch
+            return profile
         end
 
-        local ok, track = pcall(G.Dives.track, kind)
-        touch = ok and type(track) == "table" and type(track.touch) == "number" and track.touch or 0.35
-        G.Touches[kind] = touch
+        G.ProfileFail[kind] = os.clock() + 2
 
-        return touch
+        return nil
     end
 
-    function G.ArmPad()
-        return math.max(G.HitOn and G.HitSize * 0.85 or 0, G.ArmOn and G.ArmReachBoost * 0.6 or 0)
-    end
-
-    function G.Fit(profile, need, height, carry, arm, tolerance, offset, remaining, run)
+    function G.Fit(profile, need, height, carry, remaining, vz, top, accelT, arm, tolerance, offset, free)
         local takeoff = math.max(profile.Takeoff or 0.15, 0.15)
-        local deficit, at = math.huge, 0
+        local distance, heights, step = profile.D, profile.H, profile.Step
+        local deficit = math.huge
 
-        for index = 1, #profile.D do
-            local time = (index - 1) * profile.Step
+        for index = 1, #distance do
+            local time = (index - 1) * step
             local travelled = math.min(time, takeoff)
-            local reach = profile.D[index]
+            local running = free and 0 or G.Run(math.max(remaining - time, 0), vz, top, accelT)
+            local reach = distance[index]
                 + carry * (travelled - travelled * travelled / (2 * takeoff))
                 + arm
-                + run(math.max(remaining - time, 0))
+                + running
             local lateral = math.max(need - reach, 0)
-            local vertical = math.max(math.abs(height - (profile.H[index] + offset)) - tolerance, 0)
+            local vertical = math.max(math.abs(height - (heights[index] + offset)) - tolerance, 0)
 
             if lateral <= 0 and vertical <= 0 then
-                return time, index
+                return time
             end
 
             if lateral + vertical < deficit then
-                deficit, at = lateral + vertical, time
+                deficit = lateral + vertical
             end
         end
 
-        return nil, deficit, at
+        return nil, deficit
     end
 
-    function G.PickDive(need, height, remaining, carry, arm, tolerance, run)
-        local best, bestTime, bestScore
+    function G.DiveVector(plan, rp, lat, height)
+        local goal = plan.Goal
+        local sign = lat >= 0 and 1 or -1
+        local style = G.Style
+        local bias = 0
+
+        if style == "Back" then
+            bias = -0.6
+        elseif style == "Outside" then
+            bias = 0.5
+        elseif style == "Auto" then
+            local ahead = (plan.HitPos.X - rp.X) * goal.Inward.X
+
+            if ahead < -1 or height > 5.4 then
+                bias = -math.clamp(0.3 + math.max(-ahead, 0) * 0.15, 0.3, 0.65)
+            elseif ahead > 1.3 then
+                bias = math.clamp(0.2 + ahead * 0.1, 0.2, 0.5)
+            end
+        end
+
+        return Vector3.new(goal.Inward.X * bias, 0, sign).Unit
+    end
+
+    function G.Decide(plan, root, manager, remaining, free)
+        if plan.Speed < G.MinShot then
+            return false
+        end
+
+        local goal, rp = plan.Goal, root.Position
+        local lat = plan.HitPos.Z - rp.Z
+        local alat = math.abs(lat)
+        local height = plan.HitPos.Y - goal.Ground
+        local long = math.clamp((plan.Dist - 30) / 60, 0, 1) * G.LongAggr
+        local torso = G.HitOn and G.Torso or 0
+        local armPad = G.HitOn and G.Arm or 0
+        local standReach = G.StandReach + 1.2
+        local sign = lat >= 0 and 1 or -1
+        local ground = manager:FindFirstChild("GroundController")
+        local accelT = math.clamp(ground and ground.AccelerationTime or G.AccelT, 0.12, 0.5)
+        local top = G.Tuning.Speed.Sprint
+        local vz = free and 0 or root.AssemblyLinearVelocity.Z * sign
+        local canRun = free and 0 or G.Run(math.max(remaining - 0.1, 0), vz, top, accelT)
+
+        if alat <= standReach + canRun * 0.85 and height <= G.StandH then
+            return false
+        end
+
+        if height > G.StandH
+            and height <= G.StandH + 3
+            and alat <= standReach + 0.6 + canRun * 0.5
+        then
+            return "Jump", 0.3 + G.Timing + G.Predive * 0.5, Vector3.new(0, 0, sign)
+        end
+
+        if alat > G.DiveRange * (1 + long * 0.6) * 1.1 + torso then
+            return false
+        end
+
+        local vec = G.DiveVector(plan, rp, lat, height)
+        local need = alat / math.max(math.abs(vec.Z), 0.5)
+        local arm = G.ArmReach + armPad + long * 1.2
+        local tolerance = G.VReach + torso * 0.6
+        local carry = math.clamp(vz, -24, 24) + G.DiveBoost
+        local bestKind, bestTime, bestScore
 
         for _, kind in ipairs(G.Kinds) do
             local profile = G.Profile(kind)
 
             if profile then
                 local offset = G.Offsets[kind]
-                local time, extra, at = G.Fit(profile, need + 0.3, height, carry, arm, tolerance, offset, remaining, run)
+                local time, deficit = G.Fit(profile, need, height, carry, remaining, vz, top, accelT, arm, tolerance, offset, free)
                 local score
 
                 if time then
-                    score = math.max(time - remaining, 0) * 4 + math.abs(height - (profile.H[extra] + offset)) * 0.2
-                elseif extra < 12 then
-                    score = 10 + extra
-                    time = at
+                    local index = math.min(math.floor(time / profile.Step) + 1, #profile.H)
+                    score = math.max(time - remaining, 0) * 4 + math.abs(height - (profile.H[index] + offset)) * 0.2
+                else
+                    score = 10 + deficit
+                    time = (#profile.D - 1) * profile.Step
                 end
 
-                if score and (not best or score < bestScore) then
-                    best, bestTime, bestScore = kind, time, score
+                if not bestScore or score < bestScore then
+                    bestKind, bestTime, bestScore = kind, time, score
                 end
             end
         end
 
-        return best, bestTime
-    end
-
-    function G.DiveVector(goal, rp, hit, sign)
-        local ahead = (hit.X - rp.X) * goal.Inward.X
-        local bias = 0
-
-        if math.abs(ahead) > 1 then
-            bias = math.clamp(ahead * 0.12, -0.35, 0.35)
+        if not bestKind then
+            return false
         end
 
-        return Vector3.new(goal.Inward.X * bias, 0, sign).Unit
+        local lag = math.clamp(G.Lag, 0, 0.25)
+        local pre = G.Predive * (0.4 + math.clamp((plan.Speed - 30) / 70, 0, 1)) * (1 + long)
+
+        return bestKind, bestTime + G.Timing + lag * 0.4 + pre, vec
     end
 
-    function G.Dispatch(plan, char, kind, dir)
+    function G.Can(char)
+        if char:GetAttribute("BodyState") ~= "Animated" or char:GetAttribute("Role") ~= "Goalkeeper" then
+            return false
+        end
+
         local mod = G.Mannequin
 
-        if kind == "Jump" then
-            if type(mod.keeperReady) == "function" and type(mod.keeperJump) == "function" and mod.keeperReady() then
-                return (pcall(mod.keeperJump))
-            end
+        if mod.keeperBusy and mod.keeperBusy() then
+            return false
+        end
 
+        if mod.keeperHere and not mod.keeperHere(char) then
+            return false
+        end
+
+        return true
+    end
+
+    function G.Dispatch(char, kind, dir, goal)
+        if kind == "Jump" then
             return (pcall(G.Remote.FireServer, G.Remote, "Jump", nil))
         end
 
-        local animator = mod.getAnimator(char)
+        local animator = G.Mannequin.getAnimator(char)
         local body = animator and (animator.body or animator:getBody())
 
         if not body or body.active then
             return false
         end
 
-        local face
+        local face = Vector3.new(dir.Z, 0, -dir.X)
 
-        if kind == "Smother" then
-            if dir.Magnitude < 0.001 then
-                dir = plan.Goal.Inward
-            end
-
-            face = dir.Unit
-        else
-            face = Vector3.new(dir.Z, 0, -dir.X)
-
-            if face:Dot(plan.Goal.Inward) < 0 then
-                face = -face
-            end
+        if face:Dot(goal.Inward) < 0 then
+            face = -face
         end
 
         local ok, started = pcall(body.keyDive, body, kind, dir, face)
@@ -4943,108 +4983,42 @@ end
         end
 
         local move = body.kdive
-        local payload
 
-        if move then
-            if move.animated then
-                local encoded, value = pcall(G.Dives.encode, move.move)
-
-                if encoded then
-                    payload = value
-                end
-            elseif move.carry and G.DiveBoost > 0 then
-                move.carry = move.carry + dir * G.DiveBoost
-            end
+        if move and move.carry and G.DiveBoost > 0 then
+            move.carry = move.carry + dir * G.DiveBoost
         end
 
-        G.Remote:FireServer("Dive" .. kind, dir, payload)
+        G.Remote:FireServer("Dive" .. kind, dir, nil)
 
         return true
     end
 
-function G.TrySave(plan, root, char, rp, now, manual)
-    local pred = plan.Pred
+    function G.TrySave(plan, root, manager, char, now, free)
+        local remaining = plan.At + plan.HitT - now
 
-    if not (pred and pred.Hit and pred.HitT) then
-        return
-    end
-
-    local remaining = pred.At + pred.HitT - now
-
-    if remaining > G.Commit or remaining < -0.1 then
-        return
-    end
-
-    local mod = G.Mannequin
-
-    if mod.keeperBusy and mod.keeperBusy() then
-        return
-    end
-
-    if mod.keeperHere and not mod.keeperHere(char) then
-        return
-    end
-
-    local goal, hit = plan.Goal, pred.Hit
-    local lateral = hit.Z - rp.Z
-    local sign = lateral >= 0 and 1 or -1
-    local distance = math.abs(lateral)
-    local height = hit.Y - goal.Ground
-    local toward = root.AssemblyLinearVelocity.Z * sign
-    local kind, lead, dir
-
-    if distance <= G.StandReach
-        and height > G.StandH
-        and height <= G.JumpH
-    then
-        kind, lead = "Jump", G.JumpLead
-    elseif distance <= G.StandReach and height <= G.LowH then
-        kind, lead = "Smother", G.TouchOf("Smother")
-        dir = Vector3.new(hit.X - rp.X, 0, lateral)
-    else
-        local pad = G.ArmPad()
-
-        kind, lead = G.PickDive(
-            distance,
-            height,
-            math.max(remaining, 0),
-            math.clamp(toward, -24, 24),
-            G.ArmReach + pad * 0.9,
-            G.VReach + pad * 0.5,
-            function()
-                return 0
-            end
-        )
-
-        if not kind then
-            kind = height <= G.LowH and "Low"
-                or (height <= G.StandH and "Mid" or "High")
-            lead = G.TouchOf(kind)
+        if remaining > 2.4 or remaining < -0.1 or not G.Can(char) then
+            return
         end
 
-        lead = math.max(lead, 1 / 30)
-        dir = G.DiveVector(goal, rp, hit, sign)
+        if not plan.Decided then
+            plan.Decided = true
+            plan.DiveKind, plan.DiveAt, plan.DiveVec = G.Decide(plan, root, manager, remaining, free)
+        end
+
+        local kind = plan.DiveKind
+
+        if not kind or remaining > plan.DiveAt then
+            return
+        end
+
+        local ok = G.Dispatch(char, kind, plan.DiveVec, plan.Goal)
+
+        G.DiveNext = now + (ok and (kind == "Jump" and 0.7 or 1.4) or 0.05)
     end
 
-    local margin = math.clamp(
-        G.Timing + G.Lag * 0.5 + 1 / 30,
-        0,
-        0.2
-    )
-
-    if remaining > lead + margin then
-        return
-    end
-
-    local ok = G.Dispatch(plan, char, kind, dir)
-
-    G.DiveNext = now
-        + (ok and (kind == "Jump" and 0.7 or 1.4) or 0.05)
-end
-
-    function G.FirePoke()
-        local context = S.Player.PlayerScripts:FindFirstChild("Poke")
-        local action = context and context:FindFirstChild("Poke")
+    function G.Press(contextName, actionName)
+        local context = S.Player.PlayerScripts:FindFirstChild(contextName)
+        local action = context and context:FindFirstChild(actionName)
 
         if not context
             or not context:IsA("InputContext")
@@ -5055,10 +5029,11 @@ end
             or action.Type ~= Enum.InputActionType.Bool
             or action:GetState() == true
         then
-            return
+            return false
         end
 
-        local binding = G.PokeBinding
+        local key = contextName .. actionName
+        local binding = G.Bindings[key]
 
         if not (binding and binding.Parent == action) then
             if binding then
@@ -5066,10 +5041,10 @@ end
             end
 
             binding = Instance.new("InputBinding")
-            binding.Name = "MystrixGoalkeeperPoke"
+            binding.Name = "MystrixGoalkeeper"
             binding.Type = Enum.InputBindingType.Scriptable
             binding.Parent = action
-            G.PokeBinding = binding
+            G.Bindings[key] = binding
         end
 
         binding:Fire(true)
@@ -5079,12 +5054,14 @@ end
                 binding:Fire(false)
             end
         end)
+
+        return true
     end
 
     function G.TryPoke(plan, root, now)
         local carrier = plan.Carrier
 
-        if not (carrier and carrier.Parent) then
+        if not carrier.Parent then
             return
         end
 
@@ -5100,45 +5077,66 @@ end
             return
         end
 
-        G.FirePoke()
-        G.PokeNext = now + 0.25
+        G.PokeNext = now + (G.Press("Poke", "Poke") and 0.25 or 0.1)
     end
 
-function G.Free(now)
-    if G.Mobile == nil then
-        local module = client:FindFirstChild("MobileControls")
-        G.Mobile = module and require(module) or false
-    end
+    function G.TrySlide(plan, root, now)
+        local carrier = plan.Carrier
 
-    local mobile = G.Mobile
-
-    if mobile and mobile.stickTouch and mobile.stickTouch() then
-        G.FreeUntil = now + 0.3
-        return true
-    end
-
-    local action = G.MoveAction
-
-    if not (action and action.Parent) and now >= G.MoveLookAt then
-        G.MoveLookAt = now + 1
-
-        local context = S.Player.PlayerScripts:FindFirstChild("Mannequin")
-        action = context and context:FindFirstChild("Move")
-        G.MoveAction = action and action:IsA("InputAction") and action or nil
-    end
-
-    action = G.MoveAction
-
-    if action and action.Parent then
-        local value = action:GetState()
-
-        if typeof(value) == "Vector2" and value.Magnitude > 0.1 then
-            G.FreeUntil = now + 0.3
+        if not carrier.Parent then
+            return
         end
+
+        local dx, dz = carrier.Position.X - root.Position.X, carrier.Position.Z - root.Position.Z
+
+        if dx * dx + dz * dz > 56.25 then
+            return
+        end
+
+        local readyAt = S.Player:GetAttribute("SlideReadyAt")
+
+        if type(readyAt) == "number" and readyAt > workspace:GetServerTimeNow() then
+            return
+        end
+
+        G.SlideNext = now + (G.Press("Mannequin", "Slide") and 2.2 or 0.15)
     end
 
-    return now < G.FreeUntil
-end
+    function G.Free(now)
+        if G.Mobile == nil then
+            local module = client:FindFirstChild("MobileControls")
+            G.Mobile = module and require(module) or false
+        end
+
+        local mobile = G.Mobile
+
+        if mobile and mobile.stickTouch and mobile.stickTouch() then
+            G.FreeUntil = now + 0.3
+            return true
+        end
+
+        local action = G.MoveAction
+
+        if not (action and action.Parent) and now >= G.MoveLookAt then
+            G.MoveLookAt = now + 1
+
+            local context = S.Player.PlayerScripts:FindFirstChild("Mannequin")
+            action = context and context:FindFirstChild("Move")
+            G.MoveAction = action and action:IsA("InputAction") and action or nil
+        end
+
+        action = G.MoveAction
+
+        if action and action.Parent then
+            local value = action:GetState()
+
+            if typeof(value) == "Vector2" and value.Magnitude > 0.1 then
+                G.FreeUntil = now + 0.3
+            end
+        end
+
+        return now < G.FreeUntil
+    end
 
     function G.Steer(target, root, dt)
         local current = G.Face
@@ -5257,44 +5255,82 @@ end
         G.Controlling = true
     end
 
-function G.Drive(dt, now)
-    local plan, root, manager, char = G.Plan, G.Root, G.Manager, G.Char
+    function G.Drive(dt, now)
+        local plan, root, manager, char = G.Plan, G.Root, G.Manager, G.Char
 
-    if not (plan and root.Parent and manager.Parent and char.Parent and S.Player.Character == char) then
-        G.Release()
-        return
+        if not (plan and root.Parent and manager.Parent and char.Parent and S.Player.Character == char) then
+            G.Release()
+            return
+        end
+
+        local state = char:GetAttribute("BodyState")
+
+        if state ~= nil and state ~= "Animated" then
+            G.Release()
+            return
+        end
+
+        local rp = root.Position
+        local free = G.Free(now)
+
+        if G.PositionOn and not free then
+            G.Move(plan, root, manager, rp, dt)
+        else
+            G.Controlling = false
+            G.Target = nil
+            G.Moving = false
+            G.Dir = Vector3.zero
+            G.Face = nil
+        end
+
+        local kind = plan.Kind
+
+        if G.DiveOn and now >= G.DiveNext and (kind == "save" or kind == "claim") then
+            local dx, dz = plan.From.X - rp.X, plan.From.Z - rp.Z
+            local range = G.Commit * (1 + G.LongAggr * 0.3)
+
+            if plan.Flash or dx * dx + dz * dz <= range * range then
+                G.TrySave(plan, root, manager, char, now, free)
+            end
+        end
+
+        if plan.Carrier then
+            if G.PokeOn and now >= G.PokeNext then
+                G.TryPoke(plan, root, now)
+            end
+
+            if kind == "rush" and G.DiveOn and not free and now >= G.SlideNext then
+                G.TrySlide(plan, root, now)
+            end
+        end
     end
 
-    local state = char:GetAttribute("BodyState")
+    function G.SavePlan(pred, goal, rp, from, speed, flash)
+        local hit = pred.Hit
+        local depth = (goal.X - hit.X) * goal.Side
+        local limit = goal.Half - 1
 
-    if state ~= nil and state ~= "Animated" then
-        G.Release()
-        return
+        return {
+            Kind = "save",
+            Flash = flash,
+            Fast = true,
+            At = pred.At,
+            HitPos = hit,
+            HitT = pred.HitT,
+            Speed = speed,
+            Dist = (goal.X - from.X) * goal.Side,
+            Goal = goal,
+            Look = from,
+            From = from,
+            Target = Vector3.new(
+                goal.X + goal.Inward.X * math.clamp(depth, 1.2, 14),
+                rp.Y,
+                math.clamp(hit.Z, goal.Z - limit, goal.Z + limit)
+            ),
+        }
     end
 
-    local rp = root.Position
-    local manual = G.Free(now)
-
-    if G.PositionOn and not manual then
-        G.Move(plan, root, manager, rp, dt)
-    else
-        G.Controlling = false
-        G.Target = nil
-        G.Moving = false
-        G.Dir = Vector3.zero
-        G.Face = nil
-    end
-
-    if plan.Kind == "save" and G.DiveOn and now >= G.DiveNext then
-        G.TrySave(plan, root, char, rp, now, manual)
-    end
-
-    if plan.Carrier and G.PokeOn and now >= G.PokeNext then
-        G.TryPoke(plan, root, now)
-    end
-end
-
-    function G.CarrierPlan(char, root, goal, ball, possessor, now)
+    function G.CarrierPlan(char, root, goal, ball, possessor)
         if G.CarrierId ~= possessor or not (G.CarrierRoot and G.CarrierRoot.Parent) then
             G.CarrierId, G.CarrierRoot, G.CarrierTeam = possessor, nil, nil
 
@@ -5343,6 +5379,7 @@ end
         local inFront = inward.X * gx > 0
         local central = math.abs(gz) <= goal.Half * 1.25
         local towards = -(cv.X * inward.X)
+        local now = os.clock()
         local want = G.RushOn
             and inFront
             and central
@@ -5351,6 +5388,8 @@ end
             and toMe <= 26
             and towards > -2
 
+        plan.Fast = toGoal <= 60
+
         if want or (now < G.RushUntil and inFront and toGoal >= 7 and toMe <= 30) then
             if want then
                 G.RushUntil = now + 0.5
@@ -5358,10 +5397,11 @@ end
 
             local lead = math.min(toMe / math.max(G.Tuning.Speed.Sprint, 1), 0.4)
             plan.Kind = "rush"
+            plan.Fast = true
             plan.Target = Vector3.new(cp.X + cv.X * lead, rp.Y, cp.Z + cv.Z * lead)
         end
 
-        if toMe <= G.PokeRange + 1 then
+        if toMe <= 8 then
             plan.Carrier = carrier
         end
 
@@ -5397,47 +5437,51 @@ end
         local sprint = G.Tuning.Speed.Sprint
 
         if speed > G.MinShot and vel.X * goal.Side > 3 then
-            local pred = G.Predict(ball, event, pos, vel, spin, goal, myDepth, now)
+            local pred = G.Pred
+            local seq = event and event.seq or 0
+            local stamp = event and event.t or 0
 
-            if pred.OnTarget and pred.Hit then
-                local hit = pred.Hit
-                local depth = (goal.X - hit.X) * goal.Side
-                local limit = goal.Half - 1
+            if not (pred.Ball == ball
+                and pred.Goal == goal
+                and pred.Seq == seq
+                and pred.Stamp == stamp
+                and now - pred.At < 0.05)
+            then
+                G.Predict(ball, pos, vel, spin, goal, pred)
+                pred.Ball, pred.Goal, pred.Seq, pred.Stamp, pred.At = ball, goal, seq, stamp, now
+            end
 
-                return {
-                    Kind = "save",
-                    Pred = pred,
-                    Goal = goal,
-                    Speed = speed,
-                    Dist = ballDepth,
-                    Look = pos,
-                    Target = Vector3.new(
-                        goal.X + goal.Inward.X * math.clamp(depth, 1.2, 14),
-                        rp.Y,
-                        math.clamp(hit.Z, goal.Z - limit, goal.Z + limit)
-                    ),
-                }
+            if pred.OnTarget then
+                return G.SavePlan(pred, goal, rp, pos, speed, false)
             end
 
             local claim = pred.Claim
 
-            if claim and G.PositionOn then
+            if G.GatherOn and claim then
                 local cx, cz = claim.X - rp.X, claim.Z - rp.Z
                 local mine = math.max(math.sqrt(cx * cx + cz * cz) - 2.4, 0) / sprint
 
                 if mine <= pred.ClaimT + 0.3 and mine + 0.1 < G.Rival(claim, team, char) then
-                    return { Kind = "claim", Look = pos, Target = Vector3.new(claim.X, rp.Y, claim.Z) }
+                    return {
+                        Kind = "claim",
+                        Fast = true,
+                        At = pred.At,
+                        HitPos = claim,
+                        HitT = pred.ClaimT,
+                        Speed = speed,
+                        Dist = ballDepth,
+                        Goal = goal,
+                        Look = pos,
+                        From = pos,
+                        Target = Vector3.new(claim.X, rp.Y, claim.Z),
+                    }
                 end
             end
 
-            return {
-                Kind = "hold",
-                Look = pos,
-                Target = G.Spot(goal, Vector3.new(pos.X + vel.X * 0.3, pos.Y, pos.Z + vel.Z * 0.3), rp.Y),
-            }
+            return { Kind = "hold", Fast = true, Look = pos, Target = G.Spot(goal, pred.Focus or pos, rp.Y) }
         end
 
-        if G.PositionOn
+        if G.GatherOn
             and speed <= G.MinShot
             and ballDepth <= 26
             and math.abs(pos.Z - goal.Z) <= 34
@@ -5456,6 +5500,49 @@ end
         end
 
         return { Kind = "hold", Look = pos, Target = G.Spot(goal, pos, rp.Y) }
+    end
+
+    function G.FlashPlan(char, root, goal, ball, now)
+        local shot = G.Flash
+
+        if not shot then
+            return nil
+        end
+
+        if now - shot.at > 1.4 then
+            G.Flash = nil
+            return nil
+        end
+
+        local ok, player = pcall(S.Players.GetPlayerByUserId, S.Players, shot.id)
+        local theirs = ok and player and player.Character and player.Character:GetAttribute("Team")
+
+        if theirs and theirs == char:GetAttribute("Team") then
+            return nil
+        end
+
+        if now > shot.at - 0.05 then
+            local state = G.BallView.freeSim()
+
+            if state and state.vel.Magnitude > 12 then
+                return nil
+            end
+        end
+
+        local pred = shot.Pred
+
+        if not pred or pred.Goal ~= goal then
+            pred = G.Predict(ball, shot.from, shot.vel, shot.spin, goal, {})
+            pred.Goal = goal
+            pred.At = shot.at
+            shot.Pred = pred
+        end
+
+        if not pred.OnTarget then
+            return nil
+        end
+
+        return G.SavePlan(pred, goal, root.Position, shot.from, shot.vel.Magnitude, true)
     end
 
     function G.Refresh(now)
@@ -5514,31 +5601,40 @@ end
         end
 
         if now >= G.LagAt then
-            local ok, ping = pcall(S.Player.GetNetworkPing, S.Player)
-            G.Lag = ok and type(ping) == "number" and math.clamp(ping, 0, 0.25) or 0
+            local okPing, ping = pcall(S.Player.GetNetworkPing, S.Player)
+            G.Lag = okPing and type(ping) == "number" and math.clamp(ping, 0, 0.25) or 0
             G.LagAt = now + 0.5
         end
 
         local id = char:GetAttribute(G.Rules.ATTR_CHARACTER_ID)
         local possessor = ball:GetAttribute(G.Rules.ATTR_POSSESSOR)
+        local held = type(possessor) == "number" and possessor ~= 0
+
+        if held and possessor == id then
+            return false
+        end
+
         local plan
 
-        if type(possessor) == "number" and possessor ~= 0 then
-            if possessor == id then
-                return false
-            end
+        if G.PreviewOn then
+            plan = G.FlashPlan(char, root, goal, ball, now)
+        end
 
-            plan = G.CarrierPlan(char, root, goal, ball, possessor, now)
-        else
-            if ball:GetAttribute("ReleasedBy") == id then
-                local releasedAt = ball:GetAttribute("ReleasedAt")
+        if not plan then
+            if held then
+                plan = G.CarrierPlan(char, root, goal, ball, possessor)
+            else
+                if ball:GetAttribute("ReleasedBy") == id then
+                    local releasedAt = ball:GetAttribute("ReleasedAt")
 
-                if type(releasedAt) == "number" and workspace:GetServerTimeNow() - releasedAt < 1.2 then
-                    return false
+                    if type(releasedAt) == "number" and workspace:GetServerTimeNow() - releasedAt < 1.2 then
+                        return false
+                    end
                 end
-            end
 
-            plan = G.FreePlan(char, root, goal, ball, myDepth, now)
+                G.CarrierId, G.CarrierRoot = nil, nil
+                plan = G.FreePlan(char, root, goal, ball, myDepth, now)
+            end
         end
 
         if not plan then
@@ -5563,7 +5659,7 @@ end
 
         G.Acc += dt
 
-        if G.Acc >= (plan and plan.Kind == "save" and 1 / 30 or 0.08) then
+        if G.Acc >= (plan and (plan.Kind == "save" and 1 / 60 or (plan.Fast and 1 / 30 or 0.08)) or 0.08) then
             G.Acc = 0
 
             local ok, ready = pcall(G.Refresh, now)
@@ -5580,6 +5676,87 @@ end
         end
     end
 
+    function G.OnFlash(id, key, from, vel, spin, strikeTime, extra, shooter)
+        if from == "cancel" then
+            local current = G.Flash
+
+            if current and current.id == id and current.key == key then
+                G.Flash = nil
+            end
+
+            return
+        end
+
+        if typeof(from) ~= "Vector3"
+            or typeof(vel) ~= "Vector3"
+            or typeof(spin) ~= "Vector3"
+            or type(strikeTime) ~= "number"
+            or not (G.Finite(from) and G.Finite(vel) and G.Finite(spin))
+        then
+            return
+        end
+
+        local late = 0
+
+        if type(shooter) == "number" and type(G.BallView.lateFor) == "function" then
+            local ok, value = pcall(G.BallView.lateFor, shooter)
+
+            if ok and type(value) == "number" then
+                late = value
+            end
+        end
+
+        local untilStrike = strikeTime + (type(extra) == "number" and extra or 0) + late - workspace:GetServerTimeNow()
+
+        if untilStrike < -0.3 or untilStrike > 4 then
+            return
+        end
+
+        G.Flash = { id = id, key = key, from = from, vel = vel, spin = spin, at = os.clock() + untilStrike }
+    end
+
+    function G.OnCancel(player, key)
+        local current = G.Flash
+
+        if current
+            and typeof(player) == "Instance"
+            and player:IsA("Player")
+            and player.UserId == current.id
+            and key == current.key
+        then
+            G.Flash = nil
+        end
+    end
+
+    function G.Watch(on)
+        for index = #G.Conns, 1, -1 do
+            G.Conns[index]:Disconnect()
+            G.Conns[index] = nil
+        end
+
+        G.Flash = nil
+
+        if not on then
+            return
+        end
+
+        local okFlash, flash = pcall(G.Net.RemoteEvent, G.Net, "ShotFlash")
+
+        if okFlash and flash then
+            G.Conns[#G.Conns + 1] = flash.OnClientEvent:Connect(G.OnFlash)
+        end
+
+        local name = S.Kick.Rules.REMOTE_CANCEL_RELAY
+
+        if type(name) == "string" then
+            local okCancel, cancel = pcall(G.Net.RemoteEvent, G.Net, name)
+
+            if okCancel and cancel then
+                G.Conns[#G.Conns + 1] = cancel.OnClientEvent:Connect(G.OnCancel)
+            end
+        end
+    end
+
     function G.Set(enabled)
         G.Enabled = enabled
 
@@ -5590,6 +5767,8 @@ end
                 run:BindToRenderStep(G.RenderName, Enum.RenderPriority.Input.Value + 12, G.Step)
             end
 
+            G.Watch(G.PreviewOn)
+
             return
         end
 
@@ -5598,16 +5777,12 @@ end
             run:UnbindFromRenderStep(G.RenderName)
         end
 
+        G.Watch(false)
         G.Release()
     end
 
     function G.PadWrapper(part)
         local base = G.OrigPad and G.OrigPad(part) or 0
-
-        if not (G.HitOn or G.ArmOn) then
-            return base
-        end
-
         local slot = G.Slots[part.Name]
 
         if not slot then
@@ -5626,17 +5801,13 @@ end
             return base
         end
 
-        if slot == "Torso" then
-            return math.max(base, G.HitOn and G.HitSize or 0)
-        end
-
-        return math.max(base, G.ArmPad())
+        return math.max(base, slot == "Torso" and G.Torso or G.Arm)
     end
 
     function G.ApplyHands()
         local hands, base = G.Hands, G.HandsBase
-        local torso = G.HitOn and G.HitSize or 0
-        local arm = G.ArmPad()
+        local torso = G.HitOn and G.Torso or 0
+        local arm = G.HitOn and G.Arm or 0
 
         hands.SAVE_PAD = math.max(base.SAVE_PAD, arm * 0.6)
         hands.SMOTHER_REACH = base.SMOTHER_REACH + arm * 0.5
@@ -5652,7 +5823,7 @@ end
     function G.SyncHitbox()
         local contacts = S.Contacts
 
-        if G.HitOn or G.ArmOn then
+        if G.HitOn then
             if contacts.hitPad ~= G.PadWrapper then
                 G.OrigPad = contacts.hitPad
                 contacts.hitPad = G.PadWrapper
@@ -5668,12 +5839,11 @@ end
         G.Set(false)
         G.HitOn = false
         G.CatchOn = false
-        G.ArmOn = false
         G.SyncHitbox()
 
-        if G.PokeBinding then
-            G.PokeBinding:Destroy()
-            G.PokeBinding = nil
+        for key, binding in pairs(G.Bindings) do
+            binding:Destroy()
+            G.Bindings[key] = nil
         end
     end
 
@@ -5701,11 +5871,37 @@ end
         end,
     })
 
+    G.Section:Dropdown({
+        Name = "Dive Style",
+        Options = { "Auto", "Lateral", "Back", "Outside" },
+        Default = "Auto",
+        Multi = false,
+        Callback = function(value)
+            local style = type(value) == "table" and (value[1] or next(value)) or value
+
+            if type(style) == "string" then
+                G.Style = style
+            end
+        end,
+    })
+
     G.Section:Toggle({
-        Name = "Auto Dive",
+        Name = "Auto Dive / Slide",
         Default = true,
         Callback = function(value)
             G.DiveOn = value == true
+        end,
+    })
+
+    G.Section:Toggle({
+        Name = "Early Dive (Shot Preview)",
+        Default = true,
+        Callback = function(value)
+            G.PreviewOn = value == true
+
+            if G.Enabled then
+                G.Watch(G.PreviewOn)
+            end
         end,
     })
 
@@ -5722,6 +5918,14 @@ end
         Default = true,
         Callback = function(value)
             G.RushOn = value == true
+        end,
+    })
+
+    G.Section:Toggle({
+        Name = "Gather Loose Balls",
+        Default = true,
+        Callback = function(value)
+            G.GatherOn = value == true
         end,
     })
 
@@ -5746,7 +5950,40 @@ end
     })
 
     G.Section:Slider({
-        Name = "Dive Timing",
+        Name = "Dive Range",
+        Min = 6,
+        Max = 22,
+        Default = 22,
+        Suffix = "st",
+        Callback = function(value)
+            G.DiveRange = value
+        end,
+    })
+
+    G.Section:Slider({
+        Name = "Dive Commit Range",
+        Min = 15,
+        Max = 90,
+        Default = 45,
+        Suffix = "st",
+        Callback = function(value)
+            G.Commit = value
+        end,
+    })
+
+    G.Section:Slider({
+        Name = "Rush Range",
+        Min = 15,
+        Max = 60,
+        Default = 34,
+        Suffix = "st",
+        Callback = function(value)
+            G.RushRange = value
+        end,
+    })
+
+    G.Section:Slider({
+        Name = "Dive Timing Offset",
         Min = 0,
         Max = 25,
         Default = 3,
@@ -5756,14 +5993,95 @@ end
         end,
     })
 
-    G.HitSection = S.GoalkeeperTab:Section({
-        Name = "Hitbox",
-        Icon = "lucide:scan",
+    G.Section:Slider({
+        Name = "Dive Arm Reach",
+        Min = 2,
+        Max = 12,
+        Default = 3.4,
+        Suffix = "st",
+        Decimals = 1,
+        Callback = function(value)
+            G.ArmReach = value
+        end,
+    })
+
+    G.Section:Slider({
+        Name = "Stand Reach",
+        Min = 0.5,
+        Max = 8,
+        Default = 2,
+        Suffix = "st",
+        Decimals = 1,
+        Callback = function(value)
+            G.StandReach = value
+        end,
+    })
+
+    G.Section:Slider({
+        Name = "Predive Aggression",
+        Min = 0,
+        Max = 30,
+        Default = 10,
+        Suffix = "cs",
+        Callback = function(value)
+            G.Predive = value / 100
+        end,
+    })
+
+    G.Section:Slider({
+        Name = "Long Shot Aggression",
+        Min = 0,
+        Max = 100,
+        Default = 50,
+        Suffix = "%",
+        Callback = function(value)
+            G.LongAggr = value / 100
+        end,
+    })
+
+    G.Section:Slider({
+        Name = "Dive Start Boost",
+        Min = 0,
+        Max = 30,
+        Default = 10,
+        Suffix = "st",
+        Callback = function(value)
+            G.DiveBoost = value
+        end,
+    })
+
+    G.Section:Slider({
+        Name = "Dive Vertical Reach",
+        Min = 1,
+        Max = 8,
+        Default = 2.8,
+        Suffix = "st",
+        Decimals = 1,
+        Callback = function(value)
+            G.VReach = value
+        end,
+    })
+
+    G.Section:Slider({
+        Name = "Catch Height",
+        Min = 4,
+        Max = 10,
+        Default = 6.6,
+        Suffix = "st",
+        Decimals = 1,
+        Callback = function(value)
+            G.ReachHeight = value
+        end,
+    })
+
+    G.BodySection = S.GoalkeeperTab:Section({
+        Name = "Keeper Body",
+        Icon = "lucide:shield-plus",
         Side = 2,
     })
 
-    G.HitSection:Toggle({
-        Name = "Hitbox Expander",
+    G.BodySection:Toggle({
+        Name = "Body Expander",
         Default = false,
         Callback = function(enabled)
             G.HitOn = enabled == true
@@ -5771,8 +6089,8 @@ end
         end,
     })
 
-    G.HitSection:Toggle({
-        Name = "Catch Boost",
+    G.BodySection:Toggle({
+        Name = "Auto Catch Boost",
         Default = false,
         Callback = function(enabled)
             G.CatchOn = enabled == true
@@ -5780,41 +6098,31 @@ end
         end,
     })
 
-    G.HitSection:Slider({
-        Name = "Hitbox Size",
-        Min = 0.5,
-        Max = 4,
-        Default = 1.5,
+    G.BodySection:Slider({
+        Name = "Torso Hitbox",
+        Min = 0,
+        Max = 6,
+        Default = 1.4,
         Suffix = "st",
         Decimals = 1,
         Callback = function(value)
-            G.HitSize = value
+            G.Torso = value
             G.ApplyHands()
         end,
     })
 
-    G.HitSection:Toggle({
-        Name = "Arm Reach",
-        Default = false,
-        Callback = function(enabled)
-            G.ArmOn = enabled == true
-            G.SyncHitbox()
-        end,
-    })
-
-    G.HitSection:Slider({
-        Name = "Arm Reach Size",
-        Min = 0.5,
-        Max = 5,
-        Default = 2,
+    G.BodySection:Slider({
+        Name = "Arm Hitbox",
+        Min = 0,
+        Max = 6,
+        Default = 1.2,
         Suffix = "st",
         Decimals = 1,
         Callback = function(value)
-            G.ArmReachBoost = value
+            G.Arm = value
             G.ApplyHands()
         end,
     })
-
 end
 
 function S.InstallVisuals()
