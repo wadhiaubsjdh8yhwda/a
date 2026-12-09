@@ -839,19 +839,25 @@ local Icons = {
     ["status-error"] = { { "f", 0.5, 0.5, 15, 15, FULL }, { "h", 4.5, 7.2, 7, 1.6, FULL, 45 }, { "h", 4.5, 7.2, 7, 1.6, FULL, -45 } },
     ["status-warning"] = { { "f", 2.6, 2.6, 10.8, 10.8, 2, 45 }, { "h", 7.2, 4.4, 1.6, 4.6, FULL }, { "h", 7.2, 10, 1.6, 1.6, FULL } },
     ["status-info"] = { { "f", 0.5, 0.5, 15, 15, FULL }, { "h", 7.2, 4.2, 1.6, 1.6, FULL }, { "h", 7.2, 6.8, 1.6, 5, FULL } },
-	logo = (function()
-		local parts = { { "f", 0.6, 0.6, 14.8, 14.8, FULL } }
-		for arm = 0, 2 do
-			for step = 0, 3 do
-				local degrees = arm * 120 + step * 42
-				local angle, radius = math.rad(degrees), 6.3 - step * 1.45
-				local cx, cy = 8 + math.cos(angle) * radius, 8 + math.sin(angle) * radius
-				table.insert(parts, { "h", cx - 2, cy - 0.6, 4, 1.2, FULL, degrees + 118 })
-			end
-		end
-		table.insert(parts, { "h", 7, 7, 2, 2, FULL })
-		return parts
-	end)(),
+	logo = {
+		{ "f", 5.22, 2.19, 0.31, 0.35 }, { "f", 10.47, 2.19, 0.31, 0.35 }, { "f", 4.91, 2.50, 0.94, 0.35 },
+		{ "f", 10.16, 2.50, 0.94, 0.35 }, { "f", 4.59, 2.81, 1.56, 0.35 }, { "f", 9.84, 2.81, 1.56, 0.35 },
+		{ "f", 4.28, 3.12, 2.19, 0.35 }, { "f", 9.53, 3.12, 2.19, 0.35 }, { "f", 3.97, 3.44, 2.81, 0.35 },
+		{ "f", 9.22, 3.44, 2.81, 0.35 }, { "f", 3.66, 3.75, 3.44, 0.35 }, { "f", 8.91, 3.75, 3.44, 0.35 },
+		{ "f", 3.34, 4.06, 4.06, 0.35 }, { "f", 8.59, 4.06, 4.06, 0.35 }, { "f", 3.03, 4.38, 4.69, 0.35 },
+		{ "f", 8.28, 4.38, 4.69, 0.35 }, { "f", 2.72, 4.69, 10.56, 0.35 }, { "f", 2.41, 5.00, 11.19, 0.35 },
+		{ "f", 2.09, 5.31, 11.81, 0.35 }, { "f", 1.78, 5.62, 12.44, 0.35 }, { "f", 1.53, 5.94, 12.94, 0.23 },
+		{ "f", 1.59, 7.25, 12.81, 0.35 }, { "f", 1.91, 7.56, 12.19, 0.35 }, { "f", 2.22, 7.88, 11.56, 0.35 },
+		{ "f", 2.53, 8.19, 10.94, 0.35 }, { "f", 2.84, 8.50, 10.31, 0.35 }, { "f", 3.16, 8.81, 2.30, 0.35 },
+		{ "f", 10.55, 8.81, 2.30, 0.35 }, { "f", 3.47, 9.12, 2.30, 0.35 }, { "f", 10.23, 9.12, 2.30, 0.35 },
+		{ "f", 3.78, 9.44, 2.30, 0.35 }, { "f", 9.92, 9.44, 2.30, 0.35 }, { "f", 4.09, 9.75, 2.30, 0.35 },
+		{ "f", 9.61, 9.75, 2.30, 0.35 }, { "f", 4.41, 10.06, 2.30, 0.35 }, { "f", 9.30, 10.06, 2.30, 0.35 },
+		{ "f", 4.72, 10.38, 2.30, 0.35 }, { "f", 8.98, 10.38, 2.30, 0.35 }, { "f", 5.03, 10.69, 2.30, 0.35 },
+		{ "f", 8.67, 10.69, 2.30, 0.35 }, { "f", 5.34, 11.00, 2.30, 0.35 }, { "f", 8.36, 11.00, 2.30, 0.35 },
+		{ "f", 5.66, 11.31, 2.30, 0.35 }, { "f", 8.05, 11.31, 2.30, 0.35 }, { "f", 5.97, 11.62, 4.06, 0.35 },
+		{ "f", 6.28, 11.94, 3.44, 0.35 }, { "f", 6.59, 12.25, 2.81, 0.35 }, { "f", 6.91, 12.56, 2.19, 0.35 },
+		{ "f", 7.22, 12.88, 1.56, 0.35 }, { "f", 7.53, 13.19, 0.94, 0.35 }, { "f", 7.84, 13.50, 0.31, 0.35 },
+	},
 }
 
 local LUCIDE_URL = "https://github.com/latte-soft/lucide-roblox/releases/latest/download/lucide-roblox.luau"
@@ -929,7 +935,14 @@ end
 	return result or nil
 end
 
+local logoImage
+
 local function imageFor(name)
+	if name == "logo" then
+		local asset = logoImage()
+		if asset then return { Image = asset } end
+		return nil
+	end
 	if string.find(name, "rbxasset", 1, true) then
 		if NoAssets and string.find(name, "rbxassetid", 1, true) then return nil end
 		return { Image = name }
@@ -937,6 +950,24 @@ local function imageFor(name)
 	local forced = string.match(name, "^lucide:(.+)$")
 	if not forced and Icons[name] then return nil end
 	return lucideImage(forced or name)
+end
+
+local LOGO_B64 = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAABmJLR0QA/wD/AP+gvaeTAAADAklEQVR4nO3dQU4bQRCF4ZocBFm5ia+SJcqNchhOkgg4RRaEysYtEckxnpmq7no9/7fxAgRFvWcWdnvGDAAAAAAAAAAAAAAAABjB3U/ufho9x2dU5pTi7g/u/tPdX9z96+h5/kdlTikfltqUXK7KnFKuLLXkclXmlHJjqaWWqzKnlDuWWmK5KnNKWbHUoctVmVPKhqUOWa7KnFJ2LLXrclXmlBKw1C7LVZlTSuBSU5erMqeUhKWmLFdlTimJSw1drsqcUjosNWS5KnNK6bjUXctVmVPKgKVuWq7KnFIGLnXVclXmjLL0+CXu/mBmT2Y2ut2vZnZeluXXtS+qzBkpvQCFltpcXa7KnNFSC1Bwqc0/y1WZM0NaAQovtXk1s7OZvSnMmVWClAJcDkU+mVn1w5HPl0eFOc/Lsjzf8b2rhBdA4JmvKuU/QWgBCD9deAnCCkD43YSWIKQAhN9dWAl2F4Dwhwkpwa4CEP5wu0uwuQCEX8auEmwqAOGXs7kEqwtA+GVtKsGqAhB+ed3eRQQAAAAAAIAYXgmcy+pXAnkvYB757wU0lKCcfu8GNpSgjP7nARpKMNy4E0ENJRhm/JnAhhJ0V+dUcEMJuqn3uYCGEqSr+8mghhKkqf/ZwIYShEs763fk6wOo0Ls+QEMJdtM/5Rt41a13d38c/fd8xt2/ufsftauFpTpKCQj/htlLQPh3mLUEhL/CbCUg/A1mKQHh76BeAsIPoFoCwg+kVgLCT6BSAsJPVL0EhN9B1RIQfkfVSkD4A1QpAeEPNLoEhF/AqBIQfiG9S0D4BfUqAeEXll0CwheQVYIjh9/lxpGRAg+aupl9N7PfZvbDzL7s/HmSBzjlCmCxdyV7vzzuDT/trl7ZJAtgtY6cSz7zp3C0Gz3jCm71jhElIPxqOpaA8KvqUALCry6xBISvIqEEhK8msASEryqgBISvbkcJCH8WG0pA+LNZUQLCn9UdJSD82d0oAeEfxZUSEP7RfCgB4R+Vu58up4sAAAAAAAAAAAAAAACAOfwF8IPt+G6LpXEAAAAASUVORK5CYII="
+local LOGO_FILE = "Mystrix/logo_v1.png"
+local LogoAsset
+
+function logoImage()
+	if LogoAsset ~= nil then return LogoAsset or nil end
+	LogoAsset = false
+	local getAsset = typeof(getcustomasset) == "function" and getcustomasset or (typeof(getsynasset) == "function" and getsynasset) or nil
+	if not getAsset or typeof(writefile) ~= "function" or typeof(isfile) ~= "function" then return nil end
+	local ok, result = pcall(function()
+		ensureFolder("Mystrix")
+		if not isfile(LOGO_FILE) then writefile(LOGO_FILE, b64decode(LOGO_B64)) end
+		return getAsset(LOGO_FILE)
+	end)
+	if ok and type(result) == "string" and result ~= "" then LogoAsset = result end
+	return LogoAsset or nil
 end
 
 local function makeIcon(parent, name, size, color, hole, props)
