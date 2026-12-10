@@ -34,6 +34,7 @@ local Metrics = {
 	ToggleW = 28, ToggleH = 16, ToggleKnob = 10, Knob = 11, PickerKnob = 8, TrackH = 9, TrackY = 24, TrackInset = 5,
 	ChipH = 16, ValueChipH = 17, Swatch = 14, ChipGap = 2,
     SidebarShut = 48, SidebarMin = 120, SidebarMax = 200,SidebarTop = 48,
+	HeaderLogo = 28, HeaderGap = 10, CategoryH = 20, FirstTab = 18,
 }
 
 local Themes = {
@@ -3103,8 +3104,8 @@ function Window:_layoutSidebar(animated)
 			y += sidebarStep(entry, previous)
 			previous = entry
 			entry.Y = y
-			bottom = y + 8
-			place(entry.Root, "Position", Offset(0, y - 8), animated, "Smooth")
+			bottom = y + Metrics.CategoryH / 2
+			place(entry.Root, "Position", Offset(0, y - Metrics.CategoryH / 2), animated, "Smooth")
 		elseif entry.Category and entry.Category.Collapsed and not self.SidebarCollapsed then
 			if not entry.Hidden then
 				entry.Hidden = true
@@ -3170,14 +3171,15 @@ end
 function Window:Category(name)
 	self:_tick("Category", name)
 	local window = self
-	local root = new("TextButton", { Size = Offset(self.SidebarW, 16) }, self.SidebarScroll)
+	local h = Metrics.CategoryH
+	local root = new("TextButton", { Size = Offset(self.SidebarW, h) }, self.SidebarScroll)
 	local hovering = false
 	local color = function() return hovering and Current.Text or Current.InactiveText end
-	local text = label(root, { Fg = color, Text = name, TextSize = 9, X = Metrics.Pad, Y = 2, RowH = 12, W = 100 })
+	local text = label(root, { Fg = color, Text = name, TextSize = 10, X = Metrics.Pad, RowH = h, W = 100 })
 	local arrow = makeIcon(root, "chevron", 12, color, "Background", {
-		AnchorPoint = Vec2(0.5, 0.5), Position = Offset(self.SidebarW - Metrics.Pad - 8, 8),
+		AnchorPoint = Vec2(0.5, 0.5), Position = Offset(self.SidebarW - Metrics.Pad - 8, h / 2),
 	})
-	local rule = new("Frame", { Bg = "Outline", Position = Offset(floor((self.SidebarW - 20) / 2), 7), Size = Offset(20, 1), Visible = false }, root)
+	local rule = new("Frame", { Bg = "Outline", Position = Offset(floor((self.SidebarW - 20) / 2), h / 2 - 1), Size = Offset(20, 1), Visible = false }, root)
 	local category = { Kind = "Category", Name = name, Root = root, Collapsed = false, Arrow = arrow, Text = text, Rule = rule }
 	function category:SetCollapsed(collapsed, animated)
 		if self.Collapsed == collapsed then return end
@@ -4145,27 +4147,28 @@ end
 
 function Window:_layoutHeader()
 	local width, logo, title = self.SidebarW, self.Logo, self.SidebarTitle
+	local size, gap, top = Metrics.HeaderLogo, Metrics.HeaderGap, Metrics.SidebarTop
 	local expanded = width >= Metrics.SidebarMin
 	title.Visible = expanded
 	if not expanded then
-		logo.Root.Position = Offset(floor((width - 20) / 2), 15)
+		logo.Root.Position = Offset(floor((width - size) / 2), floor((top - size) / 2))
 		return
 	end
-	local room = width - Metrics.Pad * 2 - 28
+	local room = width - Metrics.Pad * 2 - size - gap
 	local key = width .. "|" .. title.Text .. "|" .. FontFamily
 	if key ~= self.HeaderKey then
-		local size = 16
-		title.TextSize = size
-		while title.TextBounds.X > room and size > 10 do
-			size -= 1
-			title.TextSize = size
+		local fontSize = 16
+		title.TextSize = fontSize
+		while title.TextBounds.X > room and fontSize > 10 do
+			fontSize -= 1
+			title.TextSize = fontSize
 		end
 		if title.TextBounds.X > 0 then self.HeaderKey = key end
 	end
 	local bounds = math.ceil(title.TextBounds.X)
-	local left = floor((width - 28 - bounds) / 2)
-	logo.Root.Position = Offset(left, 15)
-	title.Position = Offset(left + 28, 11 + capOffset(28, title.TextSize))
+	local left = floor((width - size - gap - bounds) / 2)
+	logo.Root.Position = Offset(left, floor((top - size) / 2))
+	title.Position = Offset(left + size + gap, floor((top - 28) / 2) + capOffset(28, title.TextSize))
 	title.Size = Offset(bounds + 1, 28)
 end
 
@@ -4183,9 +4186,9 @@ function Window:_applySidebar(width)
 	self.SearchLabel.Visible = not compact
 	for _, entry in self.SidebarItems do
 		if entry.Kind == "Category" then
-			entry.Root.Size = Offset(width, 16)
-			entry.Arrow.Root.Position = Offset(width - Metrics.Pad - 8, 8)
-			entry.Rule.Position = Offset(floor((width - 20) / 2), 7)
+			entry.Root.Size = Offset(width, Metrics.CategoryH)
+			entry.Arrow.Root.Position = Offset(width - Metrics.Pad - 8, Metrics.CategoryH / 2)
+			entry.Rule.Position = Offset(floor((width - 20) / 2), Metrics.CategoryH / 2 - 1)
 			entry.Text.Visible = not compact
 			entry.Arrow.Root.Visible = not compact
 			entry.Rule.Visible = compact
@@ -5364,7 +5367,7 @@ function Blossom.new(options)
 
 	local sidebar = new("Frame", { Size = Dim2(0, Metrics.SidebarW, 1, 0) }, root)
 	win.Sidebar = sidebar
-	win.Logo = makeIcon(sidebar, "logo", 20, "Accent", "Background", { Position = Offset(Metrics.Pad * 2, 15) })
+	win.Logo = makeIcon(sidebar, "logo", Metrics.HeaderLogo, "Accent", "Background", { Position = Offset(Metrics.Pad * 2, 15) })
 	win.SidebarTitle = label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.Bold, Y = 11, RowH = 28, W = 85 })
 	win.SidebarTitle:GetPropertyChangedSignal("TextBounds"):Connect(function() win:_layoutHeader() end)
 	win.SidebarScroll = new("ScrollingFrame", {
