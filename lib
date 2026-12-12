@@ -14,6 +14,30 @@ end
 local function elevate()
 	if SetIdentity then pcall(SetIdentity, LibIdentity) end
 end
+
+local function guarded(fn, ...)
+	local ok, result = pcall(fn, ...)
+	if ok then return true, result end
+	elevate()
+	return pcall(fn, ...)
+end
+
+local function trySet(inst, prop, value)
+	local ok = guarded(function() inst[prop] = value end)
+	return ok
+end
+
+local function tryCreate(class)
+	local ok, inst = guarded(Instance.new, class)
+	if ok then return inst end
+	return nil
+end
+
+local function onDestroy(inst, fn)
+	local ok = pcall(function() inst.Destroying:Once(fn) end)
+	if not ok then pcall(function() inst.Destroying:Connect(fn) end) end
+end
+
 local IdentityWarned = false
 
 local INTER = "rbxassetid://12187365364"
@@ -389,7 +413,7 @@ local function bind(inst, prop, source)
 	if not bindings then
 		bindings = {}
 		Bound[inst] = bindings
-		inst.Destroying:Once(function() forget(inst) end)
+		onDestroy(inst, function() forget(inst) end)
 	end
 	bindings[prop] = source
 	if type(source) == "string" then
@@ -399,7 +423,7 @@ local function bind(inst, prop, source)
 	else
 		Dynamic[inst] = true
 	end
-	inst[prop] = resolve(source)
+	trySet(inst, prop, resolve(source))
 end
 
 local function refresh(inst, preset)
@@ -453,30 +477,34 @@ end
 local TEXT_CLASSES = { TextLabel = true, TextButton = true, TextBox = true }
 
 local function new(class, props, parent)
-	local inst = Instance.new(class)
+	elevate()
+	local inst = tryCreate(class)
+	if not inst then error("cannot create " .. tostring(class), 0) end
 	if inst:IsA("GuiObject") then
-		inst.BorderSizePixel = 0
-		inst.BackgroundTransparency = 1
+		trySet(inst, "BorderSizePixel", 0)
+		trySet(inst, "BackgroundTransparency", 1)
 	end
 	if class == "TextButton" then
-		inst.AutoButtonColor = false
-		inst.Text = ""
+		trySet(inst, "AutoButtonColor", false)
+		trySet(inst, "Text", "")
 	end
 	if TEXT_CLASSES[class] then
 		if class ~= "TextButton" then Cased[inst] = {} end
 		if class == "TextBox" then
-			inst.Text = ""
-			inst.ClipsDescendants = true
+			trySet(inst, "Text", "")
+			trySet(inst, "ClipsDescendants", true)
 		end
-		inst.FontFace = fontOf(nil)
-		inst.TextSize = 13
-		inst.TextXAlignment = Enum.TextXAlignment.Left
-		inst.TextYAlignment = Enum.TextYAlignment.Top
+		trySet(inst, "FontFace", fontOf(nil))
+		trySet(inst, "TextSize", 13)
+		trySet(inst, "TextXAlignment", Enum.TextXAlignment.Left)
+		trySet(inst, "TextYAlignment", Enum.TextYAlignment.Top)
 	end
-    	if class == "ScrollingFrame" then
-		inst.ScrollBarThickness = 0
-		inst.ScrollBarImageTransparency = 1
-		inst.TopImage, inst.MidImage, inst.BottomImage = "", "", ""
+	if class == "ScrollingFrame" then
+		trySet(inst, "ScrollBarThickness", 0)
+		trySet(inst, "ScrollBarImageTransparency", 1)
+		trySet(inst, "TopImage", "")
+		trySet(inst, "MidImage", "")
+		trySet(inst, "BottomImage", "")
 	end
 	local bg, fg, radius, border
 	if props then
@@ -486,33 +514,39 @@ local function new(class, props, parent)
 			elseif key == "Radius" then radius = value
 			elseif key == "Border" then border = value
 			elseif key == "Weight" then
-				Cased[inst].Weight = value
-				inst.FontFace = fontOf(value)
+				local entry = Cased[inst]
+				if not entry then entry = {}; Cased[inst] = entry end
+				entry.Weight = value
+				trySet(inst, "FontFace", fontOf(value))
 			elseif (key == "Text" and class ~= "TextBox" or key == "PlaceholderText") and TEXT_CLASSES[class] then
 				setText(inst, value, key)
 			else
-				inst[key] = value
+				trySet(inst, key, value)
 			end
 		end
 	end
 	if bg then
-		if not (props and props.BackgroundTransparency) then inst.BackgroundTransparency = 0 end
+		if not (props and props.BackgroundTransparency) then trySet(inst, "BackgroundTransparency", 0) end
 		bind(inst, "BackgroundColor3", bg)
 	end
 	if fg then bind(inst, "TextColor3", fg) end
 	if radius then
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = radius >= FULL and UDim.new(0.5, 0) or UDim.new(0, radius)
-		corner.Parent = inst
+		local corner = tryCreate("UICorner")
+		if corner then
+			corner.CornerRadius = radius >= FULL and UDim.new(0.5, 0) or UDim.new(0, radius)
+			corner.Parent = inst
+		end
 	end
 	if border then
-		local stroke = Instance.new("UIStroke")
-		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		stroke.Thickness = 1
-		bind(stroke, "Color", border)
-		stroke.Parent = inst
+		local stroke = tryCreate("UIStroke")
+		if stroke then
+			stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			stroke.Thickness = 1
+			bind(stroke, "Color", border)
+			stroke.Parent = inst
+		end
 	end
-	if parent then inst.Parent = parent end
+	if parent then trySet(inst, "Parent", parent) end
 	return inst
 end
 
@@ -549,7 +583,8 @@ local function centeredLabel(parent, width, o)
 end
 
 local function addGradient(inst)
-	local gradient = Instance.new("UIGradient")
+	local gradient = tryCreate("UIGradient")
+	if not gradient then return nil end
 	gradient.Rotation = 90
 	bind(gradient, "Color", function() return ColorSequence.new(Color3.new(1, 1, 1), Current.Gradient) end)
 	gradient.Parent = inst
@@ -706,7 +741,7 @@ local function hoverable(inst, onEnter, onLeave)
 		onEnter()
 	end)
 	inst.MouseLeave:Connect(leave)
-	inst.Destroying:Once(function() HoverSet[inst] = nil end)
+	onDestroy(inst, function() HoverSet[inst] = nil end)
 end
 
 function sweepHover()
