@@ -612,7 +612,12 @@ local function addShadow(inst, style)
 end
 
 local function fire(callback, ...)
-	if callback then task.spawn(callback, ...) end
+	if callback then
+		task.spawn(function(...)
+			elevate()
+			callback(...)
+		end, ...)
+	end
 end
 
 local function clamp01(n) return math.clamp(n, 0, 1) end
@@ -5169,7 +5174,19 @@ function Window:_placeOverlays()
 	if self.Hotkeys and not self.Moved[self.Hotkeys] then self.Hotkeys.Position = Offset(14, floor((size.Y - 300) / 2)) end
 end
 
+function Window:IsAlive()
+	if self.Closing or self.Destroyed then
+		return false
+	end
+	elevate()
+	local ok, parent = guarded(function()
+		return self.Screen.Parent
+	end)
+	return ok and parent ~= nil
+end
+
 function Window:Destroy()
+	self.Destroyed = true
 	for _, connection in self.Connections do connection:Disconnect() end
 	table.clear(Jobs)
 	table.clear(HoverSet)
