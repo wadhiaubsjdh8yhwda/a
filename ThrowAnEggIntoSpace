@@ -1,4 +1,4 @@
--- VNTIX s160257820
+
 local gIhbLA = table.unpack or unpack
 local VWZE = math.floor
 local mQH = select
